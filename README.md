@@ -6,9 +6,9 @@ A local video editing CLI for Codex, Claude Code, OpenCode, and other agents tha
 
 With Node.js 22.12+ installed, run `npm ci` and then `npm start` to launch the Electron desktop editor. Use an authenticated Codex CLI on PATH for AI edits. For the browser development version, run `npm run web` and open [the local editor](http://127.0.0.1:4173).
 
-1. Add your footage folder, then choose an edit type, pacing, and target length. Add optional notes and a YouTube music link.
+1. Add your footage folder, then choose an edit type, pacing, and target length. Add optional notes and a YouTube music link. **Skip** uses the default rough-cut settings.
 2. The editor scans for shot changes and dark sections. Codex uses those findings and sampled frames to decide what to cut. Inspect the source clips in the media bin or follow the activity panel.
-3. Use the side chat to ask for edits or inspection. The agent can ask a clarifying question before changing the timeline. Timeline clips animate as the agent applies edits. Scrub the timeline or select a clip to trim, split, move, or remove it yourself.
+3. Use the side chat to ask for edits or inspection. The agent can ask a clarifying question before changing the timeline. Timeline clips animate as the agent applies edits. Use the ruler and zoom to navigate. Drag video clips to reorder them, drag audio or music to reposition it in time, and turn off **Link A/V** to reorder video while leaving clip audio in place. Select a video clip to trim, split, or remove it.
 4. Choose **Export MP4** and download the 1080p result.
 
 Install yt-dlp on PATH to import a YouTube audio track you have permission to use. The track loops under the clip audio at your chosen level and is included in previews and exports.

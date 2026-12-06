@@ -88,7 +88,7 @@ function validateRange(start, end, duration) {
   }
 }
 
-function render(path, clips, output, preview, music) {
+function render(path, clips, output, preview, music, audioTracks) {
   const [width, height] = preview ? [640, 360] : [1920, 1080];
   const inputs = [];
   const filters = [];
@@ -98,23 +98,38 @@ function render(path, clips, output, preview, music) {
     const length = (clip.out - clip.in).toFixed(9);
     inputs.push('-ss', start, '-i', resolve(dirname(path), clip.source));
     filters.push(`[${index}:${clip.video}]setpts=PTS-STARTPTS,trim=duration=${length},fps=30,scale=${width}:${height}:force_original_aspect_ratio=decrease:force_divisible_by=2:reset_sar=1,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2,format=yuv420p[v${index}]`);
-    const audio = clip.audio === null
+    const audio = audioTracks || clip.audio === null
       ? 'anullsrc=r=48000:cl=stereo'
       : `[${index}:${clip.audio}]asetpts=PTS-STARTPTS,aformat=sample_rates=48000:channel_layouts=stereo,apad`;
     filters.push(`${audio},atrim=duration=${length}[a${index}]`);
     segments.push(`[v${index}][a${index}]`);
   }
-  const audioLabel = music ? 'dialogue' : 'a';
+  const mix = music || audioTracks?.length;
+  const audioLabel = mix ? 'dialogue' : 'a';
   filters.push(`${segments.join('')}concat=n=${clips.length}:v=1:a=1[v][${audioLabel}]`);
+  const mixInputs = ['[dialogue]'];
+  for (const [index, track] of (audioTracks ?? []).entries()) {
+    if (typeof track.source !== 'string' || !Number.isInteger(track.stream) || track.stream < 0 ||
+        ![track.in, track.out, track.at].every(Number.isFinite) ||
+        track.in < 0 || track.out <= track.in || track.at < 0) throw new Error('Invalid audio clip.');
+    const input = clips.length + index;
+    inputs.push('-ss', String(track.in), '-i', resolve(dirname(path), track.source));
+    filters.push(`[${input}:${track.stream}]asetpts=PTS-STARTPTS,aformat=sample_rates=48000:channel_layouts=stereo,atrim=duration=${track.out - track.in},adelay=${Math.round(track.at * 48000)}S:all=1[track${index}]`);
+    mixInputs.push(`[track${index}]`);
+  }
   if (music) {
     if (typeof music.source !== 'string' || !Number.isFinite(music.offset) || music.offset < 0 ||
-        !Number.isFinite(music.volume) || music.volume < 0 || music.volume > 1) {
+        !Number.isFinite(music.volume) || music.volume < 0 || music.volume > 1 ||
+        !Number.isFinite(music.at ?? 0) || (music.at ?? 0) < 0) {
       throw new Error('Invalid music settings.');
     }
-    const total = clips.reduce((sum, clip) => sum + clip.out - clip.in, 0);
     inputs.push('-stream_loop', '-1', '-ss', String(music.offset), '-i', resolve(dirname(path), music.source));
-    filters.push(`[${clips.length}:a:0]asetpts=PTS-STARTPTS,aformat=sample_rates=48000:channel_layouts=stereo,volume=${music.volume}[music]`);
-    filters.push(`[dialogue][music]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95:latency=1,atrim=duration=${total}[a]`);
+    filters.push(`[${clips.length + (audioTracks?.length ?? 0)}:a:0]asetpts=PTS-STARTPTS,aformat=sample_rates=48000:channel_layouts=stereo,volume=${music.volume},adelay=${Math.round((music.at ?? 0) * 48000)}S:all=1[music]`);
+    mixInputs.push('[music]');
+  }
+  if (mix) {
+    const total = clips.reduce((sum, clip) => sum + clip.out - clip.in, 0);
+    filters.push(`${mixInputs.join('')}amix=inputs=${mixInputs.length}:duration=first:normalize=0,alimiter=limit=0.95:level=0:latency=1,atrim=duration=${total}[a]`);
   }
   const temporary = resolve(dirname(output), `.${randomUUID()}.mp4`);
   try {
@@ -180,7 +195,7 @@ function main([command, ...args]) {
   if (command === 'list') return console.log(JSON.stringify(project, null, 2));
   if (command === 'render') {
     if (!/\.mp4$/i.test(args[1]) || (args.length === 3 && args[2] !== 'preview')) throw new Error(usage);
-    return render(path, project.clips, resolve(args[1]), args[2] === 'preview', project.music);
+    return render(path, project.clips, resolve(args[1]), args[2] === 'preview', project.music, project.audio);
   }
 
   const index = project.clips.findIndex(clip => clip.id === args[1]);

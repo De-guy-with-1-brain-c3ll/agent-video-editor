@@ -43,15 +43,21 @@ async function openEditor() {
   });
   await window.loadURL(origin);
   if (testing) {
-    if (!(await window.webContents.executeJavaScript(`Boolean(
-      document.querySelector('#chat-form') &&
-      document.querySelector('#timeline') &&
-      !document.querySelector('#browse-folder').hidden &&
-      typeof window.desktop.selectFootage === 'function'
-    )`))) {
+    if (!(await window.webContents.executeJavaScript(`(() => {
+      const questions = document.querySelector('#setup-questions');
+      document.querySelector('#skip-setup').click();
+      const skipped = questions.hidden && !document.querySelector('#back-to-questions').hidden;
+      document.querySelector('#back-to-questions').click();
+      return skipped && !questions.hidden &&
+        !!document.querySelector('#chat-form') &&
+        !!document.querySelector('#timeline') &&
+        !!document.querySelector('#audio-track') &&
+        !document.querySelector('#browse-folder').hidden &&
+        typeof window.desktop.selectFootage === 'function';
+    })()`))) {
       throw new Error('The desktop workspace failed to load.');
     }
-    console.log('Desktop window loaded with timeline, chat, and folder picker bridge.');
+    console.log('Desktop window loaded with separate timeline tracks and a working questionnaire skip.');
     app.quit();
   } else {
     window.show();

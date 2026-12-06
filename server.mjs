@@ -107,7 +107,7 @@ For deeper inspection, choose "inspect". Request up to nine frames as {target,ti
 Questionnaire: ${JSON.stringify(current.answers)}
 Catalog: ${JSON.stringify(catalog)}
 Prior edits and review notes: ${JSON.stringify(current.history)}
-Current timeline: ${JSON.stringify(current.timeline?.map(({ id, in: start, out }) => ({ id, in: start, out })) ?? null)}
+Current timeline: ${JSON.stringify(current.timeline?.map(({ id, in: start, out, audioAt }) => ({ id, in: start, out, audioAt })) ?? null)}
 Latest feedback, with playhead time in the full cut if available: ${JSON.stringify(feedback)}
 Inspection results in chronological order: ${JSON.stringify(inspections.map(({ assets, ...result }, index) => ({
     ...result, attachment: assets ? current.sheets.length + inspections.slice(0, index + 1).filter(item => item.assets).length : null,
@@ -213,15 +213,42 @@ function changedRange(before, after) {
   return { first: Math.max(0, first - 1), last: Math.min(after.length, last + 1) };
 }
 
-async function render(current, clips, key, { start = 0, preview = true, mix = true } = {}) {
+function durationOf(clips) {
+  return clips.reduce((total, clip) => total + clip.out - clip.in, 0);
+}
+
+function sectionAudio(clips, start, duration) {
+  let cursor = 0;
+  const tracks = [];
+  for (const clip of clips) {
+    const length = clip.out - clip.in;
+    const position = clip.audioAt ?? cursor;
+    cursor += length;
+    const from = Math.max(position, start);
+    const to = Math.min(position + length, start + duration);
+    if (clip.audio === null || to <= from) continue;
+    tracks.push({
+      source: clip.source, stream: clip.audio, in: clip.in + from - position,
+      out: clip.in + to - position, at: from - start,
+    });
+  }
+  return tracks;
+}
+
+async function render(current, clips, key, {
+  start = 0, preview = true, mix = true, full = clips, musicTrack = current.music,
+} = {}) {
   const timeline = join(current.dir, `${key}.timeline.json`);
   const video = join(current.dir, `${key}.mp4`);
   // The CLI requires unique segment IDs even when a source is used repeatedly.
   const segments = clips.map((clip, index) => ({ ...clip, id: String(index + 1) }));
-  const music = mix && current.music ? {
-    source: current.music.source, volume: current.music.volume, offset: start % current.music.duration,
+  const music = mix && musicTrack && (musicTrack.at ?? 0) < start + durationOf(clips) ? {
+    source: musicTrack.source, volume: musicTrack.volume,
+    offset: Math.max(0, start - (musicTrack.at ?? 0)) % musicTrack.duration,
+    at: Math.max(0, (musicTrack.at ?? 0) - start),
   } : undefined;
-  await writeFile(timeline, JSON.stringify({ version: 1, clips: segments, music }, null, 2));
+  const audio = mix ? sectionAudio(full, start, durationOf(clips)) : undefined;
+  await writeFile(timeline, JSON.stringify({ version: 1, clips: segments, music, audio }, null, 2));
   await runEditor('render', timeline, video, ...(preview ? ['preview'] : []));
   media.set(key, video);
   return `/media/${key}`;
@@ -250,29 +277,41 @@ async function makeCut(current, feedback) {
     return;
   }
   const next = validate(plan, current.catalog);
+  const prior = new Map();
+  for (const clip of current.timeline ?? []) {
+    const key = JSON.stringify([clip.id, clip.in, clip.out]);
+    if (!prior.has(key)) prior.set(key, []);
+    prior.get(key).push(clip.audioAt);
+  }
+  for (const clip of next) {
+    const position = prior.get(JSON.stringify([clip.id, clip.in, clip.out]))?.shift();
+    if (position !== undefined) clip.audioAt = position;
+  }
   await publishCut(current, next, plan.summary, true);
   chat('agent', plan.summary);
   current.history.push({ feedback, summary: plan.summary });
 }
 
-async function publishCut(current, next, summary, agent = false) {
+async function publishCut(current, next, summary, agent = false, musicTrack = current.music) {
   const before = current.timeline;
   const changed = before ? changedRange(before, next) : null;
+  const audioChanged = musicTrack !== current.music ||
+    before?.some((clip, index) => clip.audioAt !== next[index]?.audioAt);
   const revision = Date.now();
-  if (before && !changed) {
+  if (before && !changed && !audioChanged) {
     state.changed = null;
     note('The timeline is unchanged.');
   } else {
     if (agent) state.transition = state.staged = { id: revision, clips: listSegments(next) };
     else state.transition = null;
     note(`Rendering the full cut with ${next.length} segments.`);
-    const preview = await render(current, next, `full-${revision}`);
+    const preview = await render(current, next, `full-${revision}`, { musicTrack });
     let excerpt = null;
     if (changed) {
       note('Rendering the revised section with its surrounding cut points.');
-      const start = next.slice(0, changed.first).reduce((total, clip) => total + clip.out - clip.in, 0);
+      const start = durationOf(next.slice(0, changed.first));
       excerpt = {
-        url: await render(current, next.slice(changed.first, changed.last), `change-${revision}`, { start }),
+        url: await render(current, next.slice(changed.first, changed.last), `change-${revision}`, { start, full: next, musicTrack }),
         start,
       };
     }
@@ -280,6 +319,8 @@ async function publishCut(current, next, summary, agent = false) {
     state.changed = excerpt;
   }
   current.timeline = next;
+  current.music = musicTrack;
+  state.music = musicTrack ? { name: 'YouTube music', volume: musicTrack.volume, at: musicTrack.at ?? 0 } : null;
   state.summary = summary;
   state.clips = listSegments(next);
   state.staged = null;
@@ -289,21 +330,52 @@ async function publishCut(current, next, summary, agent = false) {
 }
 
 function listSegments(clips) {
-  return clips.map(({ id, source, in: start, out }) => ({ id, source: source.split(/[\\/]/).pop(), start, out }));
+  return clips.map(({ id, source, in: start, out, audio, audioAt }) =>
+    ({ id, source: source.split(/[\\/]/).pop(), start, out, hasAudio: audio !== null, audioAt }));
 }
 
 function manualEdit(current, edit) {
   if (edit.revision !== state.preview) throw new Error('The timeline changed. Select the segment again.');
-  const { index, action } = edit;
+  const { index, action, position } = edit;
   const next = current.timeline.slice();
+  const at = Math.min(Math.max(0, durationOf(next) - .001), Math.round(position * 100) / 100);
+  if (['drag-video', 'drag-audio', 'drag-music'].includes(action) &&
+      (!Number.isFinite(position) || position < 0 || position >= durationOf(next))) {
+    throw new Error('Drop within the video timeline.');
+  }
+  if (action === 'drag-music') {
+    if (!current.music) throw new Error('No music is on this timeline.');
+    return { next, summary: 'Moved the music track.', music: { ...current.music, at } };
+  }
   if (!Number.isInteger(index) || index < 0 || index >= next.length) throw new Error('Select a timeline segment.');
   const clip = next[index];
   let summary;
-  if (action === 'trim') {
-    next[index] = { ...clip, in: edit.start, out: edit.end };
+  if (action === 'drag-video') {
+    let cursor = 0;
+    let destination = 0;
+    const midpoint = at + (clip.out - clip.in) / 2;
+    for (const [slot, item] of next.entries()) {
+      const length = item.out - item.in;
+      if (slot !== index && midpoint >= cursor + length / 2) destination++;
+      if (edit.keepAudio === true && item.audioAt === undefined && item.audio !== null) {
+        next[slot] = { ...item, audioAt: cursor };
+      }
+      cursor += length;
+    }
+    const [moved] = next.splice(index, 1);
+    next.splice(destination, 0, moved);
+    summary = 'Moved the video clip.';
+  } else if (action === 'drag-audio') {
+    if (clip.audio === null) throw new Error('This clip has no audio stream.');
+    next[index] = { ...clip, audioAt: at };
+    summary = 'Moved the clip audio independently.';
+  } else if (action === 'trim') {
+    const audioAt = clip.audioAt === undefined ? undefined : Math.max(0, clip.audioAt + edit.start - clip.in);
+    next[index] = { ...clip, in: edit.start, out: edit.end, audioAt };
     summary = 'Trimmed the selected segment.';
   } else if (action === 'split') {
-    next.splice(index, 1, { ...clip, out: edit.time }, { ...clip, in: edit.time });
+    const audioAt = clip.audioAt === undefined ? undefined : clip.audioAt + edit.time - clip.in;
+    next.splice(index, 1, { ...clip, out: edit.time }, { ...clip, in: edit.time, audioAt });
     summary = 'Split the selected segment at the playhead.';
   } else if (action === 'remove' && next.length > 1) {
     next.splice(index, 1);
@@ -319,7 +391,8 @@ function manualEdit(current, edit) {
   } else {
     throw new Error('That edit is unavailable for the selected segment.');
   }
-  return { next: validate({ summary, clips: next }, current.catalog), summary };
+  return { next: validate({ summary, clips: next }, current.catalog)
+    .map((segment, i) => ({ ...segment, audioAt: next[i].audioAt })), summary };
 }
 
 async function analyze(dir, clip) {
@@ -477,7 +550,7 @@ const server = createServer(async (req, res) => {
         state.phase = 'review';
         note('Export ready to download.');
       })() : operation ? (async () => {
-        await publishCut(project, operation.next, operation.summary);
+        await publishCut(project, operation.next, operation.summary, false, operation.music);
         project.history.push({ summary: operation.summary });
       })() : (() => {
         chat('user', data.message.trim());
