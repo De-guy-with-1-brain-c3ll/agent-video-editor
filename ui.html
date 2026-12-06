@@ -56,6 +56,7 @@
   #timeline-heading small { color: var(--accent); }
   #sources { display: grid; gap: 6px; max-height: 420px; overflow: auto; }
   #sources button { width: 100%; text-align: left; overflow-wrap: anywhere; }
+  #sources .sheet-button { width: auto; margin: 4px 0 7px; padding: 4px 8px; font-size: .78rem; }
   #sources small { display: block; font-weight: 400; }
   #sequence { grid-column: 1 / -1; }
   #sequence-scroll { overflow: auto; max-height: 310px; border: 1px solid var(--line); user-select: none; }
@@ -198,7 +199,10 @@
     </div>
   </form>
 </div>
-<dialog id="sheet-view"><img alt="Contact sheet"><form method="dialog"><button>Close</button></form></dialog>
+<dialog id="sheet-view" aria-labelledby="sheet-title">
+  <h2 id="sheet-title">Contact sheet</h2><img alt="Contact sheet">
+  <p id="sheet-times" class="muted" hidden></p><form method="dialog"><button>Close</button></form>
+</dialog>
 <dialog id="settings-dialog" aria-labelledby="settings-title">
   <form id="settings-form">
     <h2 id="settings-title">Model settings</h2>
@@ -250,6 +254,15 @@
     const hundredths = Math.floor(seconds * 100);
     const minutes = Math.floor(hundredths / 6000);
     return minutes + ':' + (hundredths % 6000 / 100).toFixed(2).padStart(5, '0');
+  }
+
+  function openContactSheet(url, title, timestamps = []) {
+    const dialog = byId('sheet-view');
+    byId('sheet-title').textContent = title;
+    dialog.querySelector('img').src = url;
+    byId('sheet-times').hidden = !timestamps.length;
+    byId('sheet-times').textContent = 'Frame times, left to right by row · ' + timestamps.map(formatTime).join('  ·  ');
+    dialog.showModal();
   }
 
   function progressList(container, items) {
@@ -532,11 +545,7 @@
         image.src = message.asset.url;
         image.alt = message.text;
         image.tabIndex = 0;
-        const openSheet = () => {
-          const dialog = byId('sheet-view');
-          dialog.querySelector('img').src = message.asset.url;
-          dialog.showModal();
-        };
+        const openSheet = () => openContactSheet(message.asset.url, message.text);
         image.addEventListener('click', openSheet);
         image.addEventListener('keydown', event => {
           if (event.key === 'Enter') openSheet();
@@ -573,10 +582,21 @@
         button.className = 'secondary';
         button.textContent = source.name;
         const info = document.createElement('small');
-        info.textContent = formatTime(source.duration) + ' · ' + source.shots + (source.shots === 1 ? ' shot' : ' shots');
+        info.textContent = formatTime(source.duration) + (source.shots
+          ? ' · ' + source.shots + (source.shots === 1 ? ' shot' : ' shots') : '');
         button.append(info);
         button.addEventListener('click', () => viewSource(source));
-        return button;
+        const card = document.createElement('div');
+        card.append(button);
+        if (source.contactSheet) {
+          const inspect = document.createElement('button');
+          inspect.className = 'secondary sheet-button';
+          inspect.textContent = 'Contact sheet · ' + source.contactSheet.timestampsSeconds.length + ' frames';
+          inspect.addEventListener('click', () =>
+            openContactSheet(source.contactSheet.url, source.name, source.contactSheet.timestampsSeconds));
+          card.append(inspect);
+        }
+        return card;
       }));
     }
     byId('music-track').hidden = !next.music;

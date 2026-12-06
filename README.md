@@ -19,7 +19,7 @@ The monitor shows the active stage, the media being inspected, elapsed time, and
 
 Use **Model settings** to select Codex CLI sign-in or an OpenAI API key, enter the model ID, and choose reasoning effort. Available effort levels depend on the model. API mode sends the edit request and image attachments to the OpenAI Responses API. The desktop app stores preferences and API keys using OS-backed encryption when available. The browser development server keeps credentials in memory.
 
-The UI sends the questionnaire, chat, timestamps, and sampled frames from up to 12 source clips to the configured Codex model. The agent can request additional frames from one or more sources or the current timeline. The editor combines these into a contact sheet and posts it in the chat. It can also extract a playable WAV range and detect silence. Automatic transcription is unavailable.
+The editor samples each source clip at evenly spaced timestamps and combines up to nine screenshots in one contact sheet. It sends the sheets and their timestamp maps to the configured model so the model can look at the footage before deciding where to cut. Open the clip's **Contact sheet** in the media bin to inspect the same image. The agent can request additional frames from any source or the current timeline. It can also extract a playable WAV range and detect silence. Automatic transcription is unavailable.
 
 Source footage stays in place. The desktop app writes timelines and previews under its application data folder. The browser development server uses `.editor-runs/`. The live review session is held in memory. Restart to start a new project.
 

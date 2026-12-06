@@ -12,6 +12,7 @@ const usage = `agent-video-editor
   render <project> <output.mp4> [preview]
   audio <input> <start> <end> <output.wav>
   stills <output.jpg> <input> <time> [<input> <time> ...]
+  contact-sheet <output.jpg> <input> <stream-index> <time> [<time> ...]
 `;
 
 function run(command, args, capture = true) {
@@ -61,10 +62,12 @@ function initialize(folder, path) {
     const duration = [video?.duration, media.format?.duration].map(Number)
       .find(value => Number.isFinite(value) && value >= 1 / 30);
     if (!video || duration === undefined) continue;
+    const [numerator, denominator] = (video.avg_frame_rate ?? '').split('/').map(Number);
+    const frameRate = numerator / denominator;
     clips.push({
       id: randomUUID(), source: relative(dirname(path), source),
       video: video.index, audio: streams.find(stream => stream.codec_type === 'audio')?.index ?? null,
-      duration, in: 0, out: duration,
+      duration, in: 0, out: duration, frameRate: Number.isFinite(frameRate) && frameRate > 0 ? frameRate : undefined,
     });
   }
   if (!clips.length) throw new Error('No usable video clips found in the footage folder.');
@@ -169,18 +172,17 @@ function extractAudio([input, from, to, output]) {
   ], false);
 }
 
-function extractStills([output, ...pairs]) {
-  if (!/\.jpg$/i.test(output) || pairs.length < 2 || pairs.length > 18 || pairs.length % 2 !== 0) {
+function extractStills(output, samples) {
+  if (!/\.jpg$/i.test(output) || !samples.length || samples.length > 9) {
     throw new Error(usage);
   }
   const inputs = [];
   const filters = [];
   const tiles = [];
-  for (let index = 0; index < pairs.length / 2; index++) {
-    const [input, time] = pairs.slice(index * 2, index * 2 + 2);
+  for (const [index, { input, time, stream = 'v:0' }] of samples.entries()) {
     if (!time.trim() || !Number.isFinite(Number(time)) || Number(time) < 0) throw new Error(usage);
-    inputs.push('-ss', String(Number(time)), '-i', resolve(input));
-    filters.push(`[${index}:v:0]scale=320:180:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=320:180:(ow-iw)/2:(oh-ih)/2,setsar=1[s${index}]`);
+    inputs.push('-threads', '1', '-ss', String(Number(time)), '-i', resolve(input));
+    filters.push(`[${index}:${stream}]setpts=PTS-STARTPTS,scale=320:180:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=320:180:(ow-iw)/2:(oh-ih)/2,setsar=1[s${index}]`);
     tiles.push(`${index % 3 * 320}_${Math.floor(index / 3) * 180}`);
   }
   if (tiles.length > 1) {
@@ -188,8 +190,9 @@ function extractStills([output, ...pairs]) {
     filters.push(`${labels}xstack=inputs=${tiles.length}:layout=${tiles.join('|')}:fill=black:shortest=1[sheet]`);
   }
   run('ffmpeg', [
-    '-v', 'error', '-nostdin', '-n', ...inputs, '-filter_complex', filters.join(';'),
-    '-map', tiles.length > 1 ? '[sheet]' : '[s0]', '-frames:v', '1', '-update', '1', resolve(output),
+    '-v', 'error', '-nostdin', '-n', ...inputs, '-filter_complex_threads', '2', '-filter_complex', filters.join(';'),
+    '-map', tiles.length > 1 ? '[sheet]' : '[s0]', '-frames:v', '1', '-pix_fmt', 'yuvj420p',
+    '-color_range', 'pc', '-update', '1', resolve(output),
   ], false);
 }
 
@@ -197,7 +200,16 @@ function main([command, ...args]) {
   const arities = { init: [2], list: [1], trim: [4], move: [3], render: [2, 3] };
   if (!command || command === '--help') return console.log(usage);
   if (command === 'audio' && args.length === 4) return extractAudio(args);
-  if (command === 'stills') return extractStills(args);
+  if (command === 'stills') {
+    const [output, ...pairs] = args;
+    if (pairs.length % 2 !== 0) throw new Error(usage);
+    return extractStills(output, pairs.flatMap((input, i) => i % 2 === 0 ? [{ input, time: pairs[i + 1] }] : []));
+  }
+  if (command === 'contact-sheet') {
+    const [output, input, stream, ...times] = args;
+    if (!/^\d+$/.test(stream ?? '')) throw new Error(usage);
+    return extractStills(output, times.map(time => ({ input, time, stream })));
+  }
   if (!Object.hasOwn(arities, command) || !arities[command].includes(args.length)) throw new Error(usage);
   if (command === 'init') return initialize(args[0], resolve(args[1]));
 
