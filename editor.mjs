@@ -1,0 +1,160 @@
+#!/usr/bin/env node
+import { spawnSync } from 'node:child_process';
+import { linkSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { dirname, relative, resolve } from 'node:path';
+import { randomUUID } from 'node:crypto';
+
+const usage = `agent-video-editor
+  init <media-folder> <project>
+  list <project>
+  trim <project> <clip-id> <source-in> <source-out>
+  move <project> <clip-id> <position>
+  render <project> <output.mp4> [preview]
+`;
+
+function run(command, args, capture = true) {
+  const result = spawnSync(command, args, {
+    encoding: 'utf8',
+    stdio: capture ? ['ignore', 'pipe', 'pipe'] : 'inherit',
+  });
+  if (result.error) throw result.error;
+  if (result.status !== 0) throw new Error(result.stderr?.trim() || `${command} failed.`);
+  return result.stdout;
+}
+
+function save(path, project, create = false) {
+  const temporary = `${path}.${randomUUID()}.tmp`;
+  writeFileSync(temporary, JSON.stringify(project, null, 2) + '\n', { flag: 'wx' });
+  try {
+    if (create) linkSync(temporary, path);
+    else renameSync(temporary, path);
+  } finally {
+    try { unlinkSync(temporary); } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+  }
+}
+
+function initialize(folder, path) {
+  const files = readdirSync(folder, { withFileTypes: true })
+    .filter(entry => entry.isFile() && /\.(mp4|mov|mkv|webm|m4v)$/i.test(entry.name))
+    .map(entry => entry.name)
+    .sort((a, b) => a.localeCompare(b, 'en', { numeric: true }));
+  const clips = files.map(name => {
+    const source = resolve(folder, name);
+    const media = JSON.parse(run('ffprobe', [
+      '-v', 'error', '-show_streams', '-show_format', '-of', 'json', source,
+    ]));
+    const video = media.streams.find(stream => stream.codec_type === 'video' && !stream.disposition?.attached_pic);
+    const duration = Number(video?.duration ?? media.format.duration);
+    if (!video || !Number.isFinite(duration) || duration < 1 / 30) {
+      throw new Error(`No usable video stream in ${name}.`);
+    }
+    return {
+      id: randomUUID(), source: relative(dirname(path), source),
+      video: video.index, audio: media.streams.find(stream => stream.codec_type === 'audio')?.index ?? null,
+      duration, in: 0, out: duration,
+    };
+  });
+  if (!clips.length) throw new Error('No supported video files found.');
+  save(path, { version: 1, clips }, true);
+}
+
+function readProject(path) {
+  const project = JSON.parse(readFileSync(path, 'utf8'));
+  if (project.version !== 1 || !Array.isArray(project.clips) || !project.clips.length) {
+    throw new Error('Expected a version 1 project with at least one clip.');
+  }
+  const ids = new Set();
+  for (const clip of project.clips) {
+    if (!clip || typeof clip.id !== 'string' || ids.has(clip.id) ||
+        typeof clip.source !== 'string' || !clip.source ||
+        !Number.isInteger(clip.video) || clip.video < 0 ||
+        (clip.audio !== null && (!Number.isInteger(clip.audio) || clip.audio < 0))) {
+      throw new Error('Invalid clip metadata.');
+    }
+    validateRange(clip.in, clip.out, clip.duration);
+    ids.add(clip.id);
+  }
+  return project;
+}
+
+function validateRange(start, end, duration) {
+  if (![start, end, duration].every(Number.isFinite) ||
+      start < 0 || end > duration || end - start < 1 / 30) {
+    throw new Error('Trim must stay within the source and span at least 1/30 second.');
+  }
+}
+
+function render(path, clips, output, preview) {
+  const [width, height] = preview ? [640, 360] : [1920, 1080];
+  const inputs = [];
+  const filters = [];
+  const segments = [];
+  for (const [index, clip] of clips.entries()) {
+    const start = clip.in.toFixed(9);
+    const length = (clip.out - clip.in).toFixed(9);
+    inputs.push('-ss', start, '-i', resolve(dirname(path), clip.source));
+    filters.push(`[${index}:${clip.video}]setpts=PTS-STARTPTS,trim=duration=${length},fps=30,scale=${width}:${height}:force_original_aspect_ratio=decrease:force_divisible_by=2:reset_sar=1,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2,format=yuv420p[v${index}]`);
+    const audio = clip.audio === null
+      ? 'anullsrc=r=48000:cl=stereo'
+      : `[${index}:${clip.audio}]asetpts=PTS-STARTPTS,aformat=sample_rates=48000:channel_layouts=stereo,apad`;
+    filters.push(`${audio},atrim=duration=${length}[a${index}]`);
+    segments.push(`[v${index}][a${index}]`);
+  }
+  filters.push(`${segments.join('')}concat=n=${clips.length}:v=1:a=1[v][a]`);
+  const temporary = resolve(dirname(output), `.${randomUUID()}.mp4`);
+  try {
+    run('ffmpeg', [
+      '-hide_banner', '-loglevel', 'error', '-nostdin', '-n', ...inputs,
+      '-filter_complex', filters.join(';'), '-map', '[v]', '-map', '[a]',
+      '-c:v', 'libx264', '-preset', preview ? 'ultrafast' : 'medium',
+      '-c:a', 'aac', '-movflags', '+faststart', temporary,
+    ], false);
+    linkSync(temporary, output);
+  } finally {
+    try { unlinkSync(temporary); } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+  }
+}
+
+function main([command, ...args]) {
+  const arities = { init: [2], list: [1], trim: [4], move: [3], render: [2, 3] };
+  if (!command || command === '--help') return console.log(usage);
+  if (!Object.hasOwn(arities, command) || !arities[command].includes(args.length)) throw new Error(usage);
+  if (command === 'init') return initialize(args[0], resolve(args[1]));
+
+  const path = resolve(args[0]);
+  const project = readProject(path);
+  if (command === 'list') return console.log(JSON.stringify(project, null, 2));
+  if (command === 'render') {
+    if (!/\.mp4$/i.test(args[1]) || (args.length === 3 && args[2] !== 'preview')) throw new Error(usage);
+    return render(path, project.clips, resolve(args[1]), args[2] === 'preview');
+  }
+
+  const index = project.clips.findIndex(clip => clip.id === args[1]);
+  if (index < 0) throw new Error(`Unknown clip ID: ${args[1]}`);
+  const clip = project.clips[index];
+  if (command === 'trim') {
+    const [start, end] = args.slice(2).map(value => value.trim() ? Number(value) : NaN);
+    validateRange(start, end, clip.duration);
+    clip.in = start;
+    clip.out = end;
+  } else {
+    const position = Number(args[2]);
+    if (!Number.isInteger(position) || position < 1 || position > project.clips.length) {
+      throw new Error('Position must be a 1-based index in the timeline.');
+    }
+    project.clips.splice(index, 1);
+    project.clips.splice(position - 1, 0, clip);
+  }
+  save(path, project);
+}
+
+try {
+  main(process.argv.slice(2));
+} catch (error) {
+  console.error(error.message);
+  process.exitCode = 1;
+}
