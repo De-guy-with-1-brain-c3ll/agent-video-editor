@@ -42,23 +42,29 @@ function initialize(folder, path) {
     .filter(entry => entry.isFile() && /\.(mp4|mov|mkv|webm|m4v)$/i.test(entry.name))
     .map(entry => entry.name)
     .sort((a, b) => a.localeCompare(b, 'en', { numeric: true }));
-  const clips = files.map(name => {
+  const clips = [];
+  for (const name of files) {
     const source = resolve(folder, name);
-    const media = JSON.parse(run('ffprobe', [
-      '-v', 'error', '-show_streams', '-show_format', '-of', 'json', source,
-    ]));
-    const video = media.streams.find(stream => stream.codec_type === 'video' && !stream.disposition?.attached_pic);
-    const duration = Number(video?.duration ?? media.format.duration);
-    if (!video || !Number.isFinite(duration) || duration < 1 / 30) {
-      throw new Error(`No usable video stream in ${name}.`);
+    let probe;
+    try {
+      probe = run('ffprobe', ['-v', 'error', '-show_streams', '-show_format', '-of', 'json', source]);
+    } catch (error) {
+      if (error.code) throw error;
+      continue;
     }
-    return {
+    const media = JSON.parse(probe);
+    const streams = media.streams ?? [];
+    const video = streams.find(stream => stream.codec_type === 'video' && !stream.disposition?.attached_pic);
+    const duration = [video?.duration, media.format?.duration].map(Number)
+      .find(value => Number.isFinite(value) && value >= 1 / 30);
+    if (!video || duration === undefined) continue;
+    clips.push({
       id: randomUUID(), source: relative(dirname(path), source),
-      video: video.index, audio: media.streams.find(stream => stream.codec_type === 'audio')?.index ?? null,
+      video: video.index, audio: streams.find(stream => stream.codec_type === 'audio')?.index ?? null,
       duration, in: 0, out: duration,
-    };
-  });
-  if (!clips.length) throw new Error('No supported video files found.');
+    });
+  }
+  if (!clips.length) throw new Error('No usable video clips found in the footage folder.');
   save(path, { version: 1, clips }, true);
 }
 
