@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agent Video Editor</title>
+<style>
+  :root { color-scheme: dark; font: 16px/1.5 system-ui, sans-serif; background: #101315; color: #e8edeb; }
+  * { box-sizing: border-box; }
+  body { margin: 0; }
+  header { padding: 18px max(24px, calc((100% - 1180px) / 2)); border-bottom: 1px solid #343a3c; display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+  header strong { font-size: 1.15rem; }
+  main { max-width: 1228px; padding: 30px 24px; margin: auto; display: grid; grid-template-columns: minmax(0, 1fr) minmax(260px, 320px); gap: 24px; align-items: start; }
+  section, aside { background: #191e20; padding: 24px; border: 1px solid #343a3c; border-radius: 10px; }
+  h1, h2 { margin: 0 0 16px; line-height: 1.2; }
+  h2 { font-size: 1.15rem; }
+  label { display: block; font-weight: 600; margin: 14px 0 5px; }
+  input, textarea, select, button { font: inherit; border-radius: 6px; }
+  input, textarea, select { width: 100%; color: inherit; background: #101315; border: 1px solid #495253; padding: 9px 11px; }
+  textarea { resize: vertical; min-height: 76px; }
+  button { background: #98e3c5; color: #102920; border: 0; padding: 9px 15px; font-weight: 700; cursor: pointer; margin-top: 14px; }
+  button:disabled { cursor: wait; opacity: .55; }
+  button.secondary { background: #303b3a; color: #e8edeb; }
+  .pair, .actions { display: flex; gap: 12px; flex-wrap: wrap; }
+  .pair > div { flex: 1 1 170px; }
+  .muted, small { color: #a8b6b1; }
+  #error { color: #ffb5a8; white-space: pre-wrap; overflow-wrap: anywhere; }
+  video { width: 100%; aspect-ratio: 16 / 9; background: #090b0b; border-radius: 6px; }
+  ol { padding-left: 22px; overflow-wrap: anywhere; }
+  li { margin-bottom: 8px; }
+  #activity { max-height: 460px; overflow: auto; }
+  #timeline { max-height: 240px; overflow: auto; }
+  [hidden] { display: none !important; }
+  @media (max-width: 740px) { main { grid-template-columns: 1fr; padding: 18px; } section, aside { padding: 18px; } }
+</style>
+<header><strong>Agent Video Editor</strong><span id="status" role="status" class="muted">Ready</span></header>
+<main>
+  <section>
+    <p id="error" role="alert" hidden></p>
+    <form id="setup">
+      <h1>Plan your edit</h1>
+      <label for="folder">Footage folder</label>
+      <input id="folder" name="folder" placeholder="C:\Videos\My footage" required>
+      <label for="goal">What should the rough cut do?</label>
+      <textarea id="goal" name="goal" placeholder="Keep the unboxing jokes. Cut dead time and chain the screwdriver shots." required></textarea>
+      <div class="pair">
+        <div><label for="duration">Target length</label><input id="duration" name="duration" placeholder="About 90 seconds"></div>
+        <div><label for="pacing">Pacing</label><select id="pacing" name="pacing"><option>Balanced</option><option>Fast</option><option>Relaxed</option></select></div>
+      </div>
+      <label for="mustKeep">Anything the agent should keep or remove?</label>
+      <textarea id="mustKeep" name="mustKeep" placeholder="Keep the first joke and the full takeoff. Remove the false starts."></textarea>
+      <button type="submit">Create rough cut</button>
+    </form>
+    <div id="review" hidden>
+      <h1 id="review-title">Review the cut</h1>
+      <p id="summary"></p>
+      <video id="player" controls playsinline preload="metadata"></video>
+      <div class="actions">
+        <button class="secondary" id="show-full" type="button">Full cut</button>
+        <button class="secondary" id="show-change" type="button" hidden>Revised section</button>
+      </div>
+      <form id="feedback">
+        <label for="notes">What should the agent change?</label>
+        <textarea id="notes" name="notes" placeholder="Cut the pause before this line, but keep the reaction." required></textarea>
+        <small>The player position is included with your feedback.</small><br>
+        <button type="submit">Apply feedback</button>
+      </form>
+      <details><summary>Timeline</summary><ol id="timeline"></ol></details>
+    </div>
+  </section>
+  <aside>
+    <h2>Agent activity</h2>
+    <p id="empty" class="muted">Editing activity will appear here.</p>
+    <ol id="activity" aria-live="polite"></ol>
+  </aside>
+</main>
+<script type="module">
+  const byId = id => document.getElementById(id);
+  const setup = byId('setup');
+  const feedback = byId('feedback');
+  const player = byId('player');
+  let snapshot = {};
+  let shownPreview = null;
+  let changedView = false;
+  let pendingNotes = null;
+
+  function showVideo(changed) {
+    changedView = changed;
+    byId('review-title').textContent = changed ? 'Review the revised section' : 'Review the full cut';
+    player.src = changed ? snapshot.changed.url : snapshot.preview;
+    byId('show-full').setAttribute('aria-pressed', String(!changed));
+    byId('show-change').setAttribute('aria-pressed', String(changed));
+  }
+
+  function render(next) {
+    snapshot = next;
+    const editing = next.phase === 'editing';
+    byId('status').textContent = editing ? 'Editing in progress' : next.preview ? 'Ready for review' : 'Ready';
+    setup.hidden = Boolean(next.preview);
+    byId('review').hidden = !next.preview;
+    for (const form of [setup, feedback]) form.querySelector('button').disabled = editing;
+    byId('error').hidden = !next.error;
+    byId('error').textContent = next.error || '';
+    byId('summary').textContent = next.summary || '';
+    byId('show-change').hidden = !next.changed;
+    if (next.preview && next.preview !== shownPreview) {
+      shownPreview = next.preview;
+      showVideo(Boolean(next.changed));
+    } else if (changedView && !next.changed) {
+      showVideo(false);
+    }
+    if (!editing && pendingNotes !== null) {
+      if (!next.error && byId('notes').value === pendingNotes) feedback.reset();
+      pendingNotes = null;
+    }
+    const events = JSON.stringify(next.events);
+    const log = byId('activity');
+    if (log.dataset.events !== events) {
+      log.dataset.events = events;
+      log.replaceChildren(...next.events.map(message => {
+        const item = document.createElement('li');
+        item.textContent = message;
+        return item;
+      }));
+      log.scrollTop = log.scrollHeight;
+    }
+    byId('empty').hidden = Boolean(next.events.length);
+    const timeline = byId('timeline');
+    if (timeline.dataset.preview !== next.preview && next.preview) {
+      timeline.dataset.preview = next.preview;
+      timeline.replaceChildren(...next.clips.map(clip => {
+        const item = document.createElement('li');
+        item.textContent = clip.source + ' · ' + clip.start.toFixed(2) + '–' + clip.out.toFixed(2) + ' s';
+        return item;
+      }));
+    }
+  }
+
+  async function refresh() {
+    try {
+      const response = await fetch('/state');
+      render(await response.json());
+    } catch {
+      byId('status').textContent = 'Disconnected from local editor';
+    }
+  }
+
+  async function submit(event, route, extra = {}) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const data = { ...Object.fromEntries(new FormData(form)), ...extra };
+    const button = form.querySelector('button');
+    button.disabled = true;
+    try {
+      const response = await fetch(route, {
+        method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Editor-Request': '1' },
+        body: JSON.stringify(data),
+      });
+      if (!response.ok) throw new Error((await response.json()).error);
+      if (route === '/feedback') pendingNotes = data.notes;
+      await refresh();
+    } catch (error) {
+      byId('error').hidden = false;
+      byId('error').textContent = error.message;
+      button.disabled = false;
+    }
+  }
+
+  setup.addEventListener('submit', event => submit(event, '/start'));
+  feedback.addEventListener('submit', event => submit(event, '/feedback', {
+    playhead: player.currentTime + (changedView ? snapshot.changed.start : 0),
+  }));
+  byId('show-full').addEventListener('click', () => showVideo(false));
+  byId('show-change').addEventListener('click', () => showVideo(true));
+  await refresh();
+  async function poll() {
+    await refresh();
+    setTimeout(poll, 800);
+  }
+  setTimeout(poll, 800);
+</script>
+</html>

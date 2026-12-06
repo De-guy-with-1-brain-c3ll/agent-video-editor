@@ -1,3 +1,4 @@
 node_modules/
 *.timeline.json
 *.mp4
+.editor-runs/

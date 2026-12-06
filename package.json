@@ -4,5 +4,5 @@
   "private": true,
   "type": "module",
   "bin": { "agent-video-editor": "./editor.mjs" },
-  "scripts": { "editor": "node editor.mjs" }
+  "scripts": { "editor": "node editor.mjs", "start": "node server.mjs" }
 }
