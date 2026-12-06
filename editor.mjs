@@ -86,7 +86,7 @@ function validateRange(start, end, duration) {
   }
 }
 
-function render(path, clips, output, preview) {
+function render(path, clips, output, preview, music) {
   const [width, height] = preview ? [640, 360] : [1920, 1080];
   const inputs = [];
   const filters = [];
@@ -102,7 +102,18 @@ function render(path, clips, output, preview) {
     filters.push(`${audio},atrim=duration=${length}[a${index}]`);
     segments.push(`[v${index}][a${index}]`);
   }
-  filters.push(`${segments.join('')}concat=n=${clips.length}:v=1:a=1[v][a]`);
+  const audioLabel = music ? 'dialogue' : 'a';
+  filters.push(`${segments.join('')}concat=n=${clips.length}:v=1:a=1[v][${audioLabel}]`);
+  if (music) {
+    if (typeof music.source !== 'string' || !Number.isFinite(music.offset) || music.offset < 0 ||
+        !Number.isFinite(music.volume) || music.volume < 0 || music.volume > 1) {
+      throw new Error('Invalid music settings.');
+    }
+    const total = clips.reduce((sum, clip) => sum + clip.out - clip.in, 0);
+    inputs.push('-stream_loop', '-1', '-ss', String(music.offset), '-i', resolve(dirname(path), music.source));
+    filters.push(`[${clips.length}:a:0]asetpts=PTS-STARTPTS,aformat=sample_rates=48000:channel_layouts=stereo,volume=${music.volume}[music]`);
+    filters.push(`[dialogue][music]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95:latency=1,atrim=duration=${total}[a]`);
+  }
   const temporary = resolve(dirname(output), `.${randomUUID()}.mp4`);
   try {
     run('ffmpeg', [
@@ -130,7 +141,7 @@ function main([command, ...args]) {
   if (command === 'list') return console.log(JSON.stringify(project, null, 2));
   if (command === 'render') {
     if (!/\.mp4$/i.test(args[1]) || (args.length === 3 && args[2] !== 'preview')) throw new Error(usage);
-    return render(path, project.clips, resolve(args[1]), args[2] === 'preview');
+    return render(path, project.clips, resolve(args[1]), args[2] === 'preview', project.music);
   }
 
   const index = project.clips.findIndex(clip => clip.id === args[1]);

@@ -6,9 +6,12 @@ A local video editing CLI for Codex, Claude Code, OpenCode, and other agents tha
 
 Run `npm start` and open [the local editor](http://127.0.0.1:4173). The app does not open your browser automatically. Use an authenticated Codex CLI on PATH for AI edits.
 
-1. Fill in the questionnaire with your footage folder, goal, target length, pacing, and anything to keep or remove.
-2. Watch the activity panel while Codex plans the rough cut and FFmpeg renders it.
-3. Watch the cut, pause near the moment you want to change, and submit feedback. The next revision opens on the edited section, with a button to switch to the full cut. Repeat as needed.
+1. Add your footage folder, then choose an edit type, pacing, and target length. Add optional notes and a YouTube music link.
+2. The editor scans for shot changes and dark sections. Codex uses those findings and sampled frames to decide what to cut. Inspect the source clips in the media bin or follow the activity panel.
+3. Scrub the timeline and select a segment to trim, split, move, or remove it. To have Codex revise the cut, pause near the moment you want changed and submit feedback. The next revision opens on the edited section.
+4. Choose **Export MP4** and download the 1080p result.
+
+Install yt-dlp on PATH to import a YouTube audio track you have permission to use. The track loops under the clip audio at your chosen level and is included in previews and exports.
 
 The UI sends the questionnaire, timestamps, and sampled frames from up to 12 source clips to the configured Codex model. The editor does not transcribe audio yet. Source footage stays in place, and timelines and previews are written to `.editor-runs/`. The live review session is held in memory. Restart the server to start a new project.
 
@@ -32,5 +35,3 @@ Use the clip ID from `list`. Trim points are seconds from the start of the sourc
 Keep the timeline JSON beside your project so its relative source paths resolve. Save a copy or track it separately before making edits you may want to undo. The CLI writes changes to the timeline and leaves source media intact. Render to a new filename for each revision.
 
 Previews are 640 × 360. Final renders are 1920 × 1080. Both use 30 fps, preserve aspect ratio with padding, and output stereo audio, adding silence for clips with no audio track.
-
-The CLI covers assembly, trims, reordering, and MP4 rendering. The graphical editor shows a segment list, activity log, and video previews.

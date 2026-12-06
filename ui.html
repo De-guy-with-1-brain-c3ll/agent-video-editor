@@ -4,109 +4,250 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Agent Video Editor</title>
 <style>
-  :root { color-scheme: dark; font: 16px/1.5 system-ui, sans-serif; background: #101315; color: #e8edeb; }
+  :root { color-scheme: dark; font: 14px/1.5 system-ui, sans-serif; background: #101114; color: #ecedf1; --line: #33353d; --panel: #1a1c21; --accent: #a4edd0; }
   * { box-sizing: border-box; }
   body { margin: 0; }
-  header { padding: 18px max(24px, calc((100% - 1180px) / 2)); border-bottom: 1px solid #343a3c; display: flex; align-items: center; justify-content: space-between; gap: 16px; }
-  header strong { font-size: 1.15rem; }
-  main { max-width: 1228px; padding: 30px 24px; margin: auto; display: grid; grid-template-columns: minmax(0, 1fr) minmax(260px, 320px); gap: 24px; align-items: start; }
-  section, aside { background: #191e20; padding: 24px; border: 1px solid #343a3c; border-radius: 10px; }
+  header { height: 56px; padding: 0 20px; background: #1a1b20; border-bottom: 1px solid var(--line); display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+  header strong { font-size: 1rem; }
+  main { min-height: calc(100vh - 56px); padding: 9px; display: grid; grid-template-columns: minmax(160px, 0.9fr) minmax(0, 3fr) minmax(230px, 1.1fr); grid-template-rows: minmax(440px, 1fr) auto; gap: 8px; }
+  section, aside { min-width: 0; background: var(--panel); padding: 14px; border: 1px solid var(--line); border-radius: 7px; }
   h1, h2 { margin: 0 0 16px; line-height: 1.2; }
-  h2 { font-size: 1.15rem; }
+  h2 { font-size: .95rem; }
   label { display: block; font-weight: 600; margin: 14px 0 5px; }
   input, textarea, select, button { font: inherit; border-radius: 6px; }
   input, textarea, select { width: 100%; color: inherit; background: #101315; border: 1px solid #495253; padding: 9px 11px; }
   textarea { resize: vertical; min-height: 76px; }
-  button { background: #98e3c5; color: #102920; border: 0; padding: 9px 15px; font-weight: 700; cursor: pointer; margin-top: 14px; }
+  button, .download { background: var(--accent); color: #102920; border: 0; padding: 8px 12px; font-weight: 650; cursor: pointer; border-radius: 5px; text-decoration: none; }
   button:disabled { cursor: wait; opacity: .55; }
-  button.secondary { background: #303b3a; color: #e8edeb; }
+  button.secondary { background: #2d3038; color: #e8edeb; }
+  button[aria-pressed=true] { background: #394f47; }
   .pair, .actions { display: flex; gap: 12px; flex-wrap: wrap; }
   .pair > div { flex: 1 1 170px; }
   .muted, small { color: #a8b6b1; }
   #error { color: #ffb5a8; white-space: pre-wrap; overflow-wrap: anywhere; }
-  video { width: 100%; aspect-ratio: 16 / 9; background: #090b0b; border-radius: 6px; }
+  video, #monitor-empty { width: 100%; aspect-ratio: 16 / 9; background: #0b0c0e; border-radius: 5px; }
+  #monitor-empty { display: grid; place-items: center; color: #a2a6b4; }
   ol { padding-left: 22px; overflow-wrap: anywhere; }
   li { margin-bottom: 8px; }
-  #activity { max-height: 460px; overflow: auto; }
-  #timeline { max-height: 240px; overflow: auto; }
+  #activity { max-height: 220px; overflow: auto; padding-left: 20px; }
+  #sources { display: grid; gap: 6px; max-height: 420px; overflow: auto; }
+  #sources button { width: 100%; text-align: left; overflow-wrap: anywhere; }
+  #sources small { display: block; font-weight: 400; }
+  #sequence { grid-column: 1 / -1; }
+  #scrub { padding: 0; margin: 0 0 10px; accent-color: var(--accent); }
+  .lane { display: grid; grid-template-columns: 74px minmax(0, 1fr); min-height: 42px; align-items: stretch; border-top: 1px solid var(--line); }
+  .lane > span { align-self: center; padding-left: 5px; color: #acafbd; }
+  .segments { display: flex; gap: 2px; overflow-x: auto; padding: 4px 0; background: #16171b; }
+  .segments button, #music-clip { min-width: 36px; border-radius: 3px; padding: 5px 7px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
+  #timeline button { background: #344c69; color: #e8f1ff; }
+  #audio-track button { background: #363d56; color: #d6daed; }
+  #music-clip { width: 100%; background: #384e43; color: #d6eee1; }
+  .transport { margin-top: 10px; align-items: center; }
+  .toolbar { display: flex; gap: 8px; align-items: center; }
+  #segment-tools { margin-top: 10px; flex-wrap: wrap; }
+  #segment-tools label { margin: 0; display: flex; align-items: center; gap: 5px; }
+  #segment-tools input { width: 88px; padding: 5px; }
+  #timeline button[aria-current=true] { outline: 2px solid var(--accent); outline-offset: -2px; }
+  .setup-layer { position: fixed; inset: 56px 0 0; background: #0c0d11b8; display: grid; place-items: start center; overflow: auto; padding: 22px 12px; z-index: 2; }
+  #setup { width: min(680px, 100%); background: var(--panel); border: 1px solid #4c505a; border-radius: 9px; padding: 20px 24px; box-shadow: 0 12px 38px #0007; }
+  fieldset { border: 0; padding: 0; margin: 14px 0 0; min-width: 0; }
+  legend { font-weight: 650; margin-bottom: 5px; }
+  .choices { display: flex; gap: 6px; flex-wrap: wrap; }
+  .choices label { display: flex; gap: 5px; align-items: center; margin: 0; padding: 6px 9px; border: 1px solid #3e424b; border-radius: 5px; font-weight: 500; }
+  .choices label:has(:checked) { border-color: #78ba9f; background: #283d35; }
+  .choices input { width: auto; accent-color: var(--accent); }
+  #setup textarea { min-height: 55px; }
+  .submit { margin-top: 14px; }
+  #setup-error { color: #ffb5a8; overflow-wrap: anywhere; }
+  #summary { overflow-wrap: anywhere; }
   [hidden] { display: none !important; }
-  @media (max-width: 740px) { main { grid-template-columns: 1fr; padding: 18px; } section, aside { padding: 18px; } }
+  @media (max-width: 850px) { main { grid-template-columns: 1fr; grid-template-rows: auto; } #sequence { grid-column: auto; } }
 </style>
-<header><strong>Agent Video Editor</strong><span id="status" role="status" class="muted">Ready</span></header>
+<header>
+  <strong>Agent Video Editor</strong>
+  <div class="toolbar"><span id="status" role="status" class="muted">Ready</span>
+    <button id="export" type="button" disabled>Export MP4</button><a class="download" id="download" download="final-cut.mp4" hidden>Download</a>
+  </div>
+</header>
 <main>
-  <section>
-    <p id="error" role="alert" hidden></p>
-    <form id="setup">
-      <h1>Plan your edit</h1>
-      <label for="folder">Footage folder</label>
-      <input id="folder" name="folder" placeholder="C:\Videos\My footage" required>
-      <label for="goal">What should the rough cut do?</label>
-      <textarea id="goal" name="goal" placeholder="Keep the unboxing jokes. Cut dead time and chain the screwdriver shots." required></textarea>
-      <div class="pair">
-        <div><label for="duration">Target length</label><input id="duration" name="duration" placeholder="About 90 seconds"></div>
-        <div><label for="pacing">Pacing</label><select id="pacing" name="pacing"><option>Balanced</option><option>Fast</option><option>Relaxed</option></select></div>
-      </div>
-      <label for="mustKeep">Anything the agent should keep or remove?</label>
-      <textarea id="mustKeep" name="mustKeep" placeholder="Keep the first joke and the full takeoff. Remove the false starts."></textarea>
-      <button type="submit">Create rough cut</button>
-    </form>
-    <div id="review" hidden>
-      <h1 id="review-title">Review the cut</h1>
-      <p id="summary"></p>
-      <video id="player" controls playsinline preload="metadata"></video>
-      <div class="actions">
+  <aside><h2>Media bin</h2><p class="muted" id="source-empty">No footage imported.</p><div id="sources"></div></aside>
+  <section aria-labelledby="review-title">
+      <h2 id="review-title">Program monitor</h2>
+      <div id="monitor-empty">Waiting for the rough cut</div>
+      <video id="player" controls playsinline preload="metadata" hidden></video>
+      <div class="actions transport" id="transport" hidden>
         <button class="secondary" id="show-full" type="button">Full cut</button>
         <button class="secondary" id="show-change" type="button" hidden>Revised section</button>
+        <output id="timecode">0:00.00</output>
       </div>
-      <form id="feedback">
-        <label for="notes">What should the agent change?</label>
-        <textarea id="notes" name="notes" placeholder="Cut the pause before this line, but keep the reaction." required></textarea>
-        <small>The player position is included with your feedback.</small><br>
-        <button type="submit">Apply feedback</button>
-      </form>
-      <details><summary>Timeline</summary><ol id="timeline"></ol></details>
-    </div>
   </section>
   <aside>
     <h2>Agent activity</h2>
+    <p id="error" role="alert" hidden></p>
     <p id="empty" class="muted">Editing activity will appear here.</p>
     <ol id="activity" aria-live="polite"></ol>
+    <p id="summary"></p>
+    <form id="feedback" hidden>
+      <label for="notes">Cut feedback</label>
+      <textarea id="notes" name="notes" placeholder="Cut the pause here, but keep the reaction." required></textarea>
+      <small>Feedback includes the timeline playhead.</small>
+      <div class="submit"><button type="submit">Apply feedback</button></div>
+    </form>
   </aside>
+  <section id="sequence">
+    <h2>Timeline</h2>
+    <input id="scrub" type="range" min="0" max="1" value="0" step=".01" aria-label="Timeline playhead" disabled>
+    <div class="lane"><span>Video</span><div class="segments" id="timeline"></div></div>
+    <div class="lane"><span>Clip audio</span><div class="segments" id="audio-track"></div></div>
+    <div class="lane" id="music-track" hidden><span>Music</span><div class="segments"><span id="music-clip"></span></div></div>
+    <div class="toolbar" id="segment-tools" hidden>
+      <label>Source in <input id="trim-in" type="number" min="0" step="any"></label>
+      <label>Source out <input id="trim-out" type="number" min="0" step="any"></label>
+      <button type="button" class="secondary" data-edit="trim">Trim</button>
+      <button type="button" class="secondary" data-edit="split">Split at playhead</button>
+      <button type="button" class="secondary" data-edit="left">Move earlier</button>
+      <button type="button" class="secondary" data-edit="right">Move later</button>
+      <button type="button" class="secondary" data-edit="remove">Remove</button>
+    </div>
+  </section>
 </main>
+<div id="setup-layer" class="setup-layer">
+  <form id="setup">
+    <h1>Plan your edit</h1>
+    <p id="setup-error" role="alert" hidden></p>
+    <label for="folder">Footage folder</label>
+    <input id="folder" name="folder" placeholder="C:\Videos\My footage" required>
+    <fieldset><legend>What are you making?</legend><div class="choices">
+      <label><input type="radio" name="goal" value="Highlights" checked> Highlights</label>
+      <label><input type="radio" name="goal" value="Vlog or story"> Vlog or story</label>
+      <label><input type="radio" name="goal" value="Tutorial"> Tutorial</label>
+      <label><input type="radio" name="goal" value="Montage"> Montage</label>
+    </div></fieldset>
+    <fieldset><legend>How should it feel?</legend><div class="choices">
+      <label><input type="radio" name="pacing" value="Fast"> Fast</label>
+      <label><input type="radio" name="pacing" value="Balanced" checked> Balanced</label>
+      <label><input type="radio" name="pacing" value="Relaxed"> Relaxed</label>
+    </div></fieldset>
+    <fieldset><legend>How long should it be?</legend><div class="choices">
+      <label><input type="radio" name="target" value="Agent decides" checked> Agent decides</label>
+      <label><input type="radio" name="target" value="30 to 60 seconds"> 30–60 seconds</label>
+      <label><input type="radio" name="target" value="2 to 4 minutes"> 2–4 minutes</label>
+      <label><input type="radio" name="target" value="Custom"> Custom</label>
+    </div></fieldset>
+    <div id="custom-length" hidden><label for="duration">Target length</label><input id="duration" name="duration" placeholder="About 90 seconds"></div>
+    <label for="mustKeep">Anything to keep, remove, or emphasize? <small>Optional</small></label>
+    <textarea id="mustKeep" name="mustKeep" placeholder="Keep the jokes and the full takeoff. Skip false starts."></textarea>
+    <div class="pair">
+      <div><label for="musicUrl">YouTube music link <small>Optional</small></label><input id="musicUrl" name="musicUrl" type="url" placeholder="https://www.youtube.com/watch?v=…"></div>
+      <div><label for="musicLevel">Music level</label><select id="musicLevel" name="musicLevel"><option value="subtle">Under dialogue</option><option value="balanced">Balanced</option><option value="prominent">Prominent</option></select></div>
+    </div>
+    <div class="submit"><button type="submit">Analyze footage and create rough cut</button></div>
+  </form>
+</div>
 <script type="module">
   const byId = id => document.getElementById(id);
   const setup = byId('setup');
   const feedback = byId('feedback');
   const player = byId('player');
+  const scrub = byId('scrub');
   let snapshot = {};
   let shownPreview = null;
-  let changedView = false;
+  let mode = 'full';
+  let timelineTime = 0;
+  let presentation = 0;
   let pendingNotes = null;
+  let requestError = '';
+  let selected = null;
 
-  function showVideo(changed) {
-    changedView = changed;
-    byId('review-title').textContent = changed ? 'Review the revised section' : 'Review the full cut';
-    player.src = changed ? snapshot.changed.url : snapshot.preview;
-    byId('show-full').setAttribute('aria-pressed', String(!changed));
-    byId('show-change').setAttribute('aria-pressed', String(changed));
+  function formatTime(seconds) {
+    const hundredths = Math.floor(seconds * 100);
+    const minutes = Math.floor(hundredths / 6000);
+    return minutes + ':' + (hundredths % 6000 / 100).toFixed(2).padStart(5, '0');
+  }
+
+  function showVideo(view, { source, title, seek } = {}) {
+    mode = view;
+    const revision = view === 'change';
+    byId('review-title').textContent = title || (revision ? 'Program monitor · Revised section' : 'Program monitor · Full cut');
+    player.hidden = false;
+    byId('monitor-empty').hidden = true;
+    player.src = source || (revision ? snapshot.changed.url : snapshot.preview);
+    if (seek !== undefined) player.currentTime = seek;
+    byId('show-full').setAttribute('aria-pressed', String(view === 'full'));
+    byId('show-change').setAttribute('aria-pressed', String(revision));
+  }
+
+  function seekTimeline(seconds) {
+    presentation++;
+    timelineTime = seconds;
+    if (mode !== 'full') showVideo('full', { seek: seconds });
+    else player.currentTime = seconds;
+    scrub.value = seconds;
+    byId('timecode').textContent = formatTime(seconds);
+  }
+
+  function selectSegment(clip, index) {
+    selected = { ...clip, index };
+    byId('segment-tools').hidden = false;
+    byId('trim-in').value = clip.start;
+    byId('trim-out').value = clip.out;
+    [...byId('timeline').children].forEach((button, position) => {
+      button.setAttribute('aria-current', String(index === position));
+    });
+    seekTimeline(clip.offset);
+  }
+
+  async function request(route, data) {
+    const response = await fetch(route, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Editor-Request': '1' },
+      body: JSON.stringify(data),
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error);
+    return result;
+  }
+
+  async function viewSource(source) {
+    const selection = ++presentation;
+    requestError = '';
+    try {
+      const result = await request('/source', { id: source.id });
+      if (selection !== presentation) return;
+      showVideo('source', { source: result.url, title: 'Source monitor · ' + source.name });
+    } catch (error) {
+      requestError = error.message;
+      render(snapshot);
+    }
   }
 
   function render(next) {
     snapshot = next;
     const editing = next.phase === 'editing';
     byId('status').textContent = editing ? 'Editing in progress' : next.preview ? 'Ready for review' : 'Ready';
-    setup.hidden = Boolean(next.preview);
-    byId('review').hidden = !next.preview;
+    byId('setup-layer').hidden = Boolean(next.preview) || editing;
+    feedback.hidden = !next.preview;
+    byId('transport').hidden = !next.preview && mode !== 'source';
+    byId('show-full').disabled = !next.preview;
     for (const form of [setup, feedback]) form.querySelector('button').disabled = editing;
-    byId('error').hidden = !next.error;
-    byId('error').textContent = next.error || '';
+    byId('export').disabled = editing || !next.preview;
+    byId('segment-tools').querySelectorAll('button').forEach(button => {
+      button.disabled = editing;
+    });
+    byId('download').hidden = !next.export;
+    if (next.export) byId('download').href = next.export;
+    for (const id of ['error', 'setup-error']) {
+      byId(id).hidden = !(next.error || requestError);
+      byId(id).textContent = requestError || next.error || '';
+    }
     byId('summary').textContent = next.summary || '';
     byId('show-change').hidden = !next.changed;
     if (next.preview && next.preview !== shownPreview) {
+      presentation++;
       shownPreview = next.preview;
-      showVideo(Boolean(next.changed));
-    } else if (changedView && !next.changed) {
-      showVideo(false);
+      timelineTime = next.changed?.start ?? 0;
+      showVideo(next.changed ? 'change' : 'full');
+    } else if (mode === 'change' && !next.changed) {
+      showVideo('full', { seek: timelineTime });
     }
     if (!editing && pendingNotes !== null) {
       if (!next.error && byId('notes').value === pendingNotes) feedback.reset();
@@ -124,14 +265,48 @@
       log.scrollTop = log.scrollHeight;
     }
     byId('empty').hidden = Boolean(next.events.length);
+    const bin = byId('sources');
+    const sources = JSON.stringify(next.sources || []);
+    byId('source-empty').hidden = Boolean(next.sources?.length);
+    if (bin.dataset.sources !== sources) {
+      bin.dataset.sources = sources;
+      bin.replaceChildren(...(next.sources || []).map(source => {
+        const button = document.createElement('button');
+        button.className = 'secondary';
+        button.textContent = source.name;
+        const info = document.createElement('small');
+        info.textContent = formatTime(source.duration) + ' · ' + source.shots + (source.shots === 1 ? ' shot' : ' shots');
+        button.append(info);
+        button.addEventListener('click', () => viewSource(source));
+        return button;
+      }));
+    }
+    byId('music-track').hidden = !next.music;
+    byId('music-clip').textContent = next.music?.name || '';
     const timeline = byId('timeline');
     if (timeline.dataset.preview !== next.preview && next.preview) {
       timeline.dataset.preview = next.preview;
-      timeline.replaceChildren(...next.clips.map(clip => {
-        const item = document.createElement('li');
-        item.textContent = clip.source + ' · ' + clip.start.toFixed(2) + '–' + clip.out.toFixed(2) + ' s';
-        return item;
-      }));
+      selected = null;
+      byId('segment-tools').hidden = true;
+      let cursor = 0;
+      const segments = next.clips.map(clip => {
+        const section = { ...clip, offset: cursor, length: clip.out - clip.start };
+        cursor += section.length;
+        return section;
+      });
+      scrub.disabled = false;
+      scrub.max = cursor;
+      scrub.value = timelineTime;
+      for (const track of [timeline, byId('audio-track')]) {
+        track.replaceChildren(...segments.map((clip, index) => {
+          const button = document.createElement('button');
+          button.textContent = clip.source;
+          button.title = clip.source + ' · source ' + formatTime(clip.start) + '–' + formatTime(clip.out);
+          button.style.flex = clip.length + ' 0 0px';
+          button.addEventListener('click', () => selectSegment(clip, index));
+          return button;
+        }));
+      }
     }
   }
 
@@ -150,27 +325,56 @@
     const data = { ...Object.fromEntries(new FormData(form)), ...extra };
     const button = form.querySelector('button');
     button.disabled = true;
+    requestError = '';
     try {
-      const response = await fetch(route, {
-        method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Editor-Request': '1' },
-        body: JSON.stringify(data),
-      });
-      if (!response.ok) throw new Error((await response.json()).error);
+      await request(route, data);
       if (route === '/feedback') pendingNotes = data.notes;
       await refresh();
     } catch (error) {
-      byId('error').hidden = false;
-      byId('error').textContent = error.message;
+      requestError = error.message;
       button.disabled = false;
+      render(snapshot);
     }
   }
 
   setup.addEventListener('submit', event => submit(event, '/start'));
+  setup.addEventListener('change', event => {
+    if (event.target.name !== 'target') return;
+    const custom = event.target.value === 'Custom';
+    byId('custom-length').hidden = !custom;
+    byId('duration').required = custom;
+  });
   feedback.addEventListener('submit', event => submit(event, '/feedback', {
-    playhead: player.currentTime + (changedView ? snapshot.changed.start : 0),
+    playhead: timelineTime,
   }));
-  byId('show-full').addEventListener('click', () => showVideo(false));
-  byId('show-change').addEventListener('click', () => showVideo(true));
+  byId('export').addEventListener('click', async () => {
+    requestError = '';
+    try { await request('/export', {}); await refresh(); }
+    catch (error) { requestError = error.message; render(snapshot); }
+  });
+  byId('segment-tools').addEventListener('click', async event => {
+    const action = event.target.dataset.edit;
+    if (!action || !selected) return;
+    requestError = '';
+    try {
+      await request('/edit', {
+        action, index: selected.index, revision: snapshot.preview,
+        start: byId('trim-in').valueAsNumber, end: byId('trim-out').valueAsNumber,
+        time: selected.start + timelineTime - selected.offset,
+      });
+      await refresh();
+    } catch (error) { requestError = error.message; render(snapshot); }
+  });
+  byId('show-full').addEventListener('click', () => seekTimeline(timelineTime));
+  byId('show-change').addEventListener('click', () => { presentation++; showVideo('change'); });
+  scrub.addEventListener('input', () => seekTimeline(Number(scrub.value)));
+  player.addEventListener('timeupdate', () => {
+    if (mode !== 'source') {
+      timelineTime = player.currentTime + (mode === 'change' ? snapshot.changed?.start ?? 0 : 0);
+      scrub.value = timelineTime;
+    }
+    byId('timecode').textContent = formatTime(mode === 'source' ? player.currentTime : timelineTime);
+  });
   await refresh();
   async function poll() {
     await refresh();
