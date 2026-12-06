@@ -27,6 +27,18 @@
   #error { color: #ffb5a8; white-space: pre-wrap; overflow-wrap: anywhere; }
   video, #monitor-empty { width: 100%; aspect-ratio: 16 / 9; background: #0b0c0e; border-radius: 5px; }
   #monitor-empty { display: grid; place-items: center; color: #a2a6b4; }
+  #work-progress { padding: 20px; margin-bottom: 14px; border: 1px solid #3b5650; border-radius: 7px; background: #171f20; }
+  #work-progress h2 { margin-bottom: 8px; font-size: clamp(1.45rem, 2.4vw, 2.2rem); letter-spacing: -.025em; }
+  #work-detail { margin: 0 0 16px; overflow-wrap: anywhere; max-height: 4.5em; overflow: auto; }
+  #work-bar { width: 100%; height: 13px; display: block; accent-color: var(--accent); }
+  #work-metrics { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0 0; padding: 0; list-style: none; }
+  #work-metrics li { margin: 0; padding: 5px 9px; border: 1px solid #394743; border-radius: 4px; background: #202b29; color: #d8f0e7; font-variant-numeric: tabular-nums; }
+  #work-recent { margin: 12px 0 0; padding-left: 18px; color: #aebeb7; max-height: 100px; overflow: auto; overflow-wrap: anywhere; }
+  #work-recent li { margin: 3px 0; }
+  #settings-dialog { width: min(520px, calc(100vw - 30px)); color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 22px; }
+  #settings-dialog::backdrop { background: #000a; }
+  #settings-note { min-height: 1.5em; color: #bdd4cb; }
+  #forget-key { width: auto; }
   ol { padding-left: 22px; overflow-wrap: anywhere; }
   li { margin-bottom: 8px; }
   #activity { max-height: 220px; overflow: auto; padding-left: 20px; }
@@ -90,12 +102,20 @@
 <header>
   <strong>Agent Video Editor</strong>
   <div class="toolbar"><span id="status" role="status" class="muted">Ready</span>
+    <button id="model-settings" class="secondary" type="button">Model settings</button>
     <button id="export" type="button" disabled>Export MP4</button><a class="download" id="download" download="final-cut.mp4" hidden>Download</a>
   </div>
 </header>
 <main>
   <aside><h2>Media bin</h2><p class="muted" id="source-empty">No footage imported.</p><div id="sources"></div></aside>
   <section aria-labelledby="review-title">
+      <section id="work-progress" aria-labelledby="work-stage" hidden>
+        <h2 id="work-stage"></h2>
+        <p id="work-detail"></p>
+        <progress id="work-bar" aria-label="Current stage progress"></progress>
+        <ul id="work-metrics" aria-label="Progress measurements"></ul>
+        <ol id="work-recent" aria-label="Recent steps"></ol>
+      </section>
       <h2 id="review-title">Program monitor</h2>
       <div id="monitor-empty">Waiting for the rough cut</div>
       <video id="player" controls playsinline preload="metadata" hidden></video>
@@ -179,6 +199,30 @@
   </form>
 </div>
 <dialog id="sheet-view"><img alt="Contact sheet"><form method="dialog"><button>Close</button></form></dialog>
+<dialog id="settings-dialog" aria-labelledby="settings-title">
+  <form id="settings-form">
+    <h2 id="settings-title">Model settings</h2>
+    <label for="provider">Provider</label>
+    <select id="provider" name="provider"><option value="codex">Codex CLI sign-in</option><option value="openai">OpenAI API key</option></select>
+    <label for="model-id">Model ID</label>
+    <input id="model-id" name="model" maxlength="120" list="model-options" placeholder="Use the Codex CLI default" autocomplete="off" spellcheck="false">
+    <datalist id="model-options"><option value="gpt-5.4"><option value="gpt-5.4-mini"><option value="gpt-5.2"></datalist>
+    <small>You can enter another model ID available to your account.</small>
+    <label for="effort">Reasoning effort</label>
+    <select id="effort" name="effort">
+      <option value="default">Model default</option><option value="low">Low</option><option value="medium">Medium</option>
+      <option value="high">High</option><option value="xhigh">Extra high</option>
+    </select>
+    <div id="key-controls" hidden>
+      <label for="api-key">OpenAI API key</label>
+      <input id="api-key" name="apiKey" type="password" maxlength="1024" autocomplete="new-password" spellcheck="false">
+      <small>Your key is used to send requests to OpenAI. Saved keys are encrypted by the desktop app.</small>
+    </div>
+    <label id="forget-control" hidden><input id="forget-key" type="checkbox"> Remove saved key</label>
+    <p id="settings-note" role="status"></p>
+    <div class="toolbar"><button type="submit">Save settings</button><button id="close-settings" type="button" class="secondary">Close</button></div>
+  </form>
+</dialog>
 <script type="module">
   const byId = id => document.getElementById(id);
   const setup = byId('setup');
@@ -195,6 +239,7 @@
   let lastTransition;
   let skipQuestions = false;
   let pixelsPerSecond = Number(byId('zoom').value);
+  let modelSettings = {};
 
   function setPlayhead() {
     scrub.value = timelineTime;
@@ -205,6 +250,45 @@
     const hundredths = Math.floor(seconds * 100);
     const minutes = Math.floor(hundredths / 6000);
     return minutes + ':' + (hundredths % 6000 / 100).toFixed(2).padStart(5, '0');
+  }
+
+  function progressList(container, items) {
+    const key = JSON.stringify(items);
+    if (container.dataset.items === key) return;
+    container.dataset.items = key;
+    container.replaceChildren(...items.map(value => {
+      const item = document.createElement('li');
+      item.textContent = value;
+      return item;
+    }));
+  }
+
+  function showProgress(next) {
+    const progress = next.progress;
+    byId('work-progress').hidden = !progress;
+    if (!progress) return;
+    byId('work-stage').textContent = progress.title;
+    byId('work-detail').textContent = progress.detail;
+    const metrics = ['Elapsed ' + formatTime(Math.max(0, (Date.now() - next.jobStarted) / 1000)).split('.')[0]];
+    const bar = byId('work-bar');
+    if (progress.total > 0 && progress.current !== null) {
+      bar.max = progress.total;
+      bar.value = progress.current;
+      if (progress.unit !== 'percent') metrics.push(progress.unit
+        ? progress.current + ' / ' + progress.total + ' ' + progress.unit
+        : formatTime(progress.current) + ' / ' + formatTime(progress.total));
+      metrics.push(Math.floor(progress.current / progress.total * 100) + '% of stage');
+    } else {
+      bar.removeAttribute('value');
+    }
+    if (progress.frame != null) metrics.push(progress.frame + ' frames');
+    if (progress.clipTime != null) metrics.push(formatTime(progress.clipTime) + ' / ' + formatTime(progress.clipDuration) + ' in this clip');
+    if (progress.fps) metrics.push(progress.fps + ' fps');
+    if (progress.speed) metrics.push(progress.speed + ' real time');
+    if (progress.model) metrics.push(progress.model, progress.effort + ' effort', progress.attachments + ' image attachments');
+    if (progress.characters) metrics.push(progress.characters + ' plan characters received');
+    progressList(byId('work-metrics'), metrics);
+    progressList(byId('work-recent'), next.events.slice(-5));
   }
 
   function showVideo(view, { source, title, seek } = {}) {
@@ -406,7 +490,8 @@
   function render(next) {
     snapshot = next;
     const editing = next.phase === 'editing';
-    byId('status').textContent = editing ? next.events.at(-1) || 'Working…' : next.preview ? 'Ready for review' : 'Ready';
+    byId('status').textContent = editing ? 'Working' : next.preview ? 'Ready for review' : 'Ready';
+    showProgress(next);
     byId('setup-layer').hidden = Boolean(next.ready) || editing;
     byId('chat-input').disabled = !next.ready;
     byId('transport').hidden = !next.preview && mode !== 'source';
@@ -543,6 +628,51 @@
   }
 
   setup.addEventListener('submit', event => submit(event, '/start'));
+  const settingsDialog = byId('settings-dialog');
+  const settingsForm = byId('settings-form');
+  function updateSettingsFields() {
+    const useApi = byId('provider').value === 'openai';
+    byId('key-controls').hidden = !useApi;
+    byId('model-id').required = useApi;
+    byId('model-id').placeholder = useApi ? 'Enter an OpenAI model ID' : 'Use the Codex CLI default';
+    byId('api-key').placeholder = modelSettings.hasKey ? 'Key saved. Paste to replace it.' : 'Paste your key';
+    byId('forget-control').hidden = useApi || !modelSettings.hasKey;
+  }
+  byId('model-settings').addEventListener('click', async () => {
+    try {
+      const response = await fetch('/settings');
+      modelSettings = await response.json();
+      settingsForm.reset();
+      byId('provider').value = modelSettings.provider;
+      byId('model-id').value = modelSettings.model;
+      byId('effort').value = modelSettings.effort;
+      byId('settings-note').textContent = '';
+      updateSettingsFields();
+      settingsDialog.showModal();
+    } catch (error) { requestError = error.message; render(snapshot); }
+  });
+  byId('provider').addEventListener('change', updateSettingsFields);
+  byId('close-settings').addEventListener('click', () => settingsDialog.close());
+  settingsDialog.addEventListener('close', () => { byId('api-key').value = ''; });
+  settingsForm.addEventListener('submit', async event => {
+    event.preventDefault();
+    const button = settingsForm.querySelector('button[type=submit]');
+    button.disabled = true;
+    try {
+      const fields = Object.fromEntries(new FormData(settingsForm));
+      if (fields.provider !== 'openai') delete fields.apiKey;
+      modelSettings = await request('/settings', {
+        ...fields, model: fields.model.trim(),
+        clearKey: fields.provider !== 'openai' && byId('forget-key').checked,
+      });
+      byId('api-key').value = '';
+      byId('forget-key').checked = false;
+      updateSettingsFields();
+      byId('settings-note').textContent = modelSettings.saved ? 'Settings saved on this device.' : 'Settings saved for this session.';
+    } catch (error) {
+      byId('settings-note').textContent = error.message;
+    } finally { button.disabled = false; }
+  });
   function showQuestions(show) {
     skipQuestions = !show;
     byId('setup-questions').hidden = !show;

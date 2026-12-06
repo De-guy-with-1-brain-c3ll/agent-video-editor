@@ -43,7 +43,10 @@ function initialize(folder, path) {
     .map(entry => entry.name)
     .sort((a, b) => a.localeCompare(b, 'en', { numeric: true }));
   const clips = [];
-  for (const name of files) {
+  for (const [index, name] of files.entries()) {
+    if (process.env.EDITOR_PROGRESS === '1') {
+      console.log(JSON.stringify({ name, current: index, total: files.length }));
+    }
     const source = resolve(folder, name);
     let probe;
     try {
@@ -140,7 +143,9 @@ function render(path, clips, output, preview, music, audioTracks) {
   const temporary = resolve(dirname(output), `.${randomUUID()}.mp4`);
   try {
     run('ffmpeg', [
-      '-hide_banner', '-loglevel', 'error', '-nostdin', '-n', ...inputs,
+      '-hide_banner', '-loglevel', 'error', '-nostdin', '-n',
+      ...(process.env.EDITOR_PROGRESS === '1' ? ['-progress', 'pipe:1', '-stats_period', '0.35', '-nostats'] : []),
+      ...inputs,
       '-filter_complex', filters.join(';'), '-map', '[v]', '-map', '[a]',
       '-c:v', 'libx264', '-preset', preview ? 'ultrafast' : 'medium',
       '-c:a', 'aac', '-movflags', '+faststart', temporary,

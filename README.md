@@ -13,6 +13,12 @@ With Node.js 22.12+ installed, run `npm ci` and then `npm start` to launch the E
 
 Install yt-dlp on PATH to import a YouTube audio track you have permission to use. The track loops under the clip audio at your chosen level and is included in previews and exports.
 
+## Progress and model settings
+
+The monitor shows the active stage, the media being inspected, elapsed time, and recent activity. Import and analysis show item counts. FFmpeg renders report encoded duration, frames, throughput, and stage percentage.
+
+Use **Model settings** to select Codex CLI sign-in or an OpenAI API key, enter the model ID, and choose reasoning effort. Available effort levels depend on the model. API mode sends the edit request and image attachments to the OpenAI Responses API. The desktop app stores preferences and API keys using OS-backed encryption when available. The browser development server keeps credentials in memory.
+
 The UI sends the questionnaire, chat, timestamps, and sampled frames from up to 12 source clips to the configured Codex model. The agent can request additional frames from one or more sources or the current timeline. The editor combines these into a contact sheet and posts it in the chat. It can also extract a playable WAV range and detect silence. Automatic transcription is unavailable.
 
 Source footage stays in place. The desktop app writes timelines and previews under its application data folder. The browser development server uses `.editor-runs/`. The live review session is held in memory. Restart to start a new project.

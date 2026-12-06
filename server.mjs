@@ -5,28 +5,84 @@ import { mkdir, mkdtemp, readFile, stat, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { dirname, extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { requestEdit } from './model-api.mjs';
 
 const root = dirname(fileURLToPath(import.meta.url));
 const work = process.env.EDITOR_RUNS_DIR || join(root, '.editor-runs');
 const editor = join(root, 'editor.mjs');
 const port = Number(process.env.PORT || 4173);
 const state = { phase: 'setup', events: [], chat: [], preview: null, changed: null };
+const efforts = ['default', 'low', 'medium', 'high', 'xhigh'];
+let settings = { provider: 'codex', model: '', effort: 'default', apiKey: '' };
+let saved = false;
 const media = new Map();
 let project;
 let busy = false;
+let saving = false;
 
 function note(message) {
   state.events.push(message);
   if (state.events.length > 80) state.events.shift();
 }
 
+function stage(title, detail, current = null, total = null) {
+  state.progress = { title, detail, current, total, since: Date.now() };
+  note(detail);
+}
+
+function updateProgress(fields) {
+  if (state.progress) Object.assign(state.progress, fields);
+}
+
+function applySettings(data) {
+  if (!['codex', 'openai'].includes(data.provider) || typeof data.model !== 'string' ||
+      (data.model && !/^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,119}$/.test(data.model)) ||
+      !efforts.includes(data.effort) || (data.provider === 'openai' && !data.model)) {
+    throw new Error('Choose a provider, a valid model ID, and a reasoning effort.');
+  }
+  const apiKey = data.clearKey ? '' : (data.apiKey?.trim() || settings.apiKey);
+  if (apiKey && !/^[!-~]{1,1024}$/.test(apiKey)) throw new Error('Paste a valid API key.');
+  if (data.provider === 'openai' && !apiKey) throw new Error('Enter your OpenAI API key.');
+  settings = { provider: data.provider, model: data.model, effort: data.effort, apiKey };
+}
+
+function publicSettings() {
+  return {
+    provider: settings.provider, model: settings.model, effort: settings.effort,
+    hasKey: Boolean(settings.apiKey), saved,
+  };
+}
+
+process.on('message', message => {
+  if (message?.type !== 'saved-settings') return;
+  try { applySettings(message.settings); saved = true; } catch { /* An invalid saved setting leaves defaults active. */ }
+});
+
+async function saveSettings() {
+  if (!process.send) return false;
+  const id = randomUUID();
+  return new Promise(resolve => {
+    const finish = success => {
+      clearTimeout(timer);
+      process.off('message', listener);
+      resolve(success);
+    };
+    const listener = message => {
+      if (message?.type === 'settings-result' && message.id === id) finish(message.success);
+    };
+    const timer = setTimeout(() => finish(false), 1500);
+    process.on('message', listener);
+    process.send({ type: 'save-settings', id, settings });
+  });
+}
+
 function chat(role, text, asset) {
   state.chat.push({ role, text, asset });
 }
 
-function run(executable, args, { input = '', cwd = root, shell = false, onLine, captureStderr = false } = {}) {
+function run(executable, args, { input = '', cwd = root, shell = false, onLine, captureStderr = false, env = process.env } = {}) {
   return new Promise((accept, reject) => {
-    const child = spawn(executable, args, { cwd, shell, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = spawn(executable, args, { cwd, shell, env, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
     let output = '';
     let errors = '';
     let lines = '';
@@ -57,13 +113,25 @@ function runEditor(...args) {
   return run(process.execPath, [editor, ...args]);
 }
 
+function runEditorWithProgress(args, onLine) {
+  return run(process.execPath, [editor, ...args], { env: { ...process.env, EDITOR_PROGRESS: '1' }, onLine });
+}
+
 function agentProgress(line) {
   try {
     const event = JSON.parse(line);
     if (event.type === 'item.started' && event.item?.type === 'command_execution') {
-      note(`Codex is inspecting the project: ${event.item.command.slice(0, 260)}`);
+      const detail = `Inspecting footage with a local tool: ${event.item.command.slice(0, 210)}`;
+      note(detail);
+      updateProgress({ detail });
+    } else if (event.type === 'item.completed' && event.item?.type === 'command_execution') {
+      note(`Local inspection finished${typeof event.item.exit_code === 'number' ? ` (exit ${event.item.exit_code})` : ''}.`);
     } else if (event.type === 'turn.started') {
-      note('Codex is planning the cut.');
+      updateProgress({ detail: 'The model is reviewing the footage and your instructions.' });
+    } else if (event.type === 'turn.completed' && event.usage) {
+      const input = Number(event.usage.input_tokens);
+      const output = Number(event.usage.output_tokens);
+      if (Number.isFinite(input) && Number.isFinite(output)) note(`Model finished the plan with ${input} input and ${output} output tokens.`);
     }
   } catch {
     // The final reply is read from the output file.
@@ -74,7 +142,7 @@ async function planEdit(current, feedback, inspections) {
   const reply = `agent-response-${randomUUID()}.json`;
   const output = join(current.dir, reply);
   const schema = join(current.dir, 'response-schema.json');
-  await writeFile(schema, JSON.stringify({
+  const responseSchema = {
     type: 'object', additionalProperties: false, required: ['action', 'summary', 'clips', 'frames', 'audio'],
     properties: {
       action: { type: 'string', enum: ['edit', 'clarify', 'reply', 'inspect'] },
@@ -92,7 +160,8 @@ async function planEdit(current, feedback, inspections) {
         properties: { target: { type: 'string' }, start: { type: 'number' }, end: { type: 'number' } },
       } },
     },
-  }));
+  };
+  const config = settings;
   const catalog = current.catalog.map((clip, index) => ({
     id: clip.id, file: resolve(current.dir, clip.source), duration: clip.duration,
     shotBoundaries: clip.shotBoundaries, darkIntervals: clip.darkIntervals,
@@ -115,13 +184,28 @@ Inspection results in chronological order: ${JSON.stringify(inspections.map(({ a
 Conversation: ${JSON.stringify(state.chat.slice(-30).map(({ role, text }) => ({ role, text })))}
 Use a short plain-language summary, and leave unused arrays empty.`;
   const runner = process.env.EDITOR_AGENT_SCRIPT;
+  const attachmentNames = [...current.sheets, ...inspections.flatMap(result => result.assets ? [result.assets] : [])];
+  const modelName = config.model || 'CLI default';
+  stage('Planning the edit', `${config.provider === 'openai' ? 'OpenAI API' : 'Codex CLI'} · ${modelName} · ${config.effort} effort · inspection pass ${inspections.length + 1}`);
+  updateProgress({ model: modelName, effort: config.effort, attachments: attachmentNames.length });
   if (runner) {
     return JSON.parse(await run(process.execPath, [resolve(runner)], { input: prompt, cwd: current.dir }));
   }
-  const images = [...current.sheets, ...inspections.flatMap(result => result.assets ? [result.assets] : [])]
-    .flatMap(sheet => ['--image', sheet]);
+  if (config.provider === 'openai') {
+    const images = await Promise.all(attachmentNames.map(async name =>
+      `data:image/jpeg;base64,${(await readFile(join(current.dir, name))).toString('base64')}`));
+    return requestEdit({
+      ...config, prompt, images, schema: responseSchema,
+      onProgress: (detail, characters) => updateProgress({ detail, characters }),
+    });
+  }
+  await writeFile(schema, JSON.stringify(responseSchema));
+  const images = attachmentNames.flatMap(sheet => ['--image', sheet]);
+  const modelArgs = config.model ? ['--model', config.model] : [];
+  const effortArgs = config.effort === 'default' ? [] : ['-c', `model_reasoning_effort=${config.effort}`];
   await run('codex', [
     'exec', '--sandbox', 'read-only', '--skip-git-repo-check', '--ephemeral',
+    ...modelArgs, ...effortArgs,
     '--json', '--output-schema', 'response-schema.json', '--output-last-message', reply, ...images, '-',
   ], { input: prompt, cwd: current.dir, shell: process.platform === 'win32', onLine: agentProgress });
   return JSON.parse(await readFile(output, 'utf8'));
@@ -153,7 +237,7 @@ async function inspect(current, plan) {
     });
     const key = `sheet-${randomUUID()}`;
     const file = join(current.dir, `${key}.jpg`);
-    note(`Capturing ${frames.length} frames and assembling a contact sheet.`);
+    stage('Capturing frames', `Assembling ${frames.length} requested frames into one contact sheet.`);
     await runEditor('stills', file, ...pairs);
     await stat(file);
     media.set(key, file);
@@ -169,7 +253,7 @@ async function inspect(current, plan) {
           end <= start || end - start > 120) throw new Error('Audio range is outside the target or exceeds 120 seconds.');
       const key = `audio-${randomUUID()}`;
       const file = join(current.dir, `${key}.wav`);
-      note(`Extracting audio from ${start.toFixed(2)} to ${end.toFixed(2)} seconds.`);
+      stage('Extracting audio', `Preparing a WAV from ${start.toFixed(2)} to ${end.toFixed(2)} seconds.`);
       await runEditor('audio', input.path, String(start), String(end), file);
       const log = await run('ffmpeg', [
         '-hide_banner', '-i', file, '-af', 'silencedetect=noise=-35dB:d=0.25', '-f', 'null', '-',
@@ -236,7 +320,7 @@ function sectionAudio(clips, start, duration) {
 }
 
 async function render(current, clips, key, {
-  start = 0, preview = true, mix = true, full = clips, musicTrack = current.music,
+  start = 0, preview = true, mix = true, full = clips, musicTrack = current.music, title,
 } = {}) {
   const timeline = join(current.dir, `${key}.timeline.json`);
   const video = join(current.dir, `${key}.mp4`);
@@ -249,7 +333,24 @@ async function render(current, clips, key, {
   } : undefined;
   const audio = mix ? sectionAudio(full, start, durationOf(clips)) : undefined;
   await writeFile(timeline, JSON.stringify({ version: 1, clips: segments, music, audio }, null, 2));
-  await runEditor('render', timeline, video, ...(preview ? ['preview'] : []));
+  const args = ['render', timeline, video, ...(preview ? ['preview'] : [])];
+  if (title) {
+    const duration = durationOf(clips);
+    stage(title, `Encoding ${clips.length} segments at ${preview ? '360p' : '1080p'} and 30 fps.`, 0, duration);
+    const report = {};
+    await runEditorWithProgress(args, line => {
+      const [key, value] = line.trim().split('=');
+      if (['out_time_us', 'frame', 'fps', 'speed'].includes(key)) report[key] = value;
+      if (key === 'progress') updateProgress({
+        current: Math.min(duration, Math.max(0, Number(report.out_time_us) / 1e6 || 0)),
+        frame: Number(report.frame) || 0, fps: Number(report.fps) || null,
+        speed: /^[\d.]+x$/.test(report.speed ?? '') ? report.speed : null,
+        detail: value === 'end' ? 'Encoding complete. Finalizing the video file.' : state.progress.detail,
+      });
+    });
+  } else {
+    await runEditor(...args);
+  }
   media.set(key, video);
   return `/media/${key}`;
 }
@@ -274,6 +375,7 @@ async function makeCut(current, feedback) {
     if (typeof plan.summary !== 'string' || !plan.summary.trim()) throw new Error('The agent returned an empty message.');
     chat('agent', plan.summary);
     state.phase = 'ready';
+    state.progress = null;
     return;
   }
   const next = validate(plan, current.catalog);
@@ -305,13 +407,15 @@ async function publishCut(current, next, summary, agent = false, musicTrack = cu
     if (agent) state.transition = state.staged = { id: revision, clips: listSegments(next) };
     else state.transition = null;
     note(`Rendering the full cut with ${next.length} segments.`);
-    const preview = await render(current, next, `full-${revision}`, { musicTrack });
+    const preview = await render(current, next, `full-${revision}`, { musicTrack, title: 'Rendering the full cut' });
     let excerpt = null;
     if (changed) {
       note('Rendering the revised section with its surrounding cut points.');
       const start = durationOf(next.slice(0, changed.first));
       excerpt = {
-        url: await render(current, next.slice(changed.first, changed.last), `change-${revision}`, { start, full: next, musicTrack }),
+        url: await render(current, next.slice(changed.first, changed.last), `change-${revision}`, {
+          start, full: next, musicTrack, title: 'Rendering the revised section',
+        }),
         start,
       };
     }
@@ -326,6 +430,7 @@ async function publishCut(current, next, summary, agent = false, musicTrack = cu
   state.staged = null;
   state.export = null;
   state.phase = 'review';
+  state.progress = null;
   note(before ? 'Revision ready for review.' : 'Rough cut ready. Watch it and tell the agent what to change.');
 }
 
@@ -397,9 +502,17 @@ function manualEdit(current, edit) {
 
 async function analyze(dir, clip) {
   const log = await run('ffmpeg', [
-    '-hide_banner', '-nostdin', '-i', resolve(dir, clip.source), '-map', `0:${clip.video}`, '-an',
-    '-vf', "scale=320:-2,blackdetect=d=0.35:pix_th=0.08,select='gt(scene,0.32)',showinfo", '-f', 'null', '-',
-  ], { captureStderr: true });
+    '-hide_banner', '-nostdin', '-nostats', '-stats_period', '0.35', '-progress', 'pipe:1',
+    '-i', resolve(dir, clip.source), '-map', `0:${clip.video}`, '-an',
+    '-vf', "scale=320:-2,blackdetect=d=0.35:pix_th=0.08,split[keep][shots];[shots]select='gt(scene,0.32)',showinfo,nullsink;[keep]null",
+    '-f', 'null', '-',
+  ], {
+    captureStderr: true,
+    onLine: line => {
+      const match = /^out_time_us=(\d+)$/.exec(line.trim());
+      if (match) updateProgress({ clipTime: Math.min(clip.duration, Number(match[1]) / 1e6), clipDuration: clip.duration });
+    },
+  });
   clip.shotBoundaries = [...log.matchAll(/Parsed_showinfo[^\n]*?pts_time:([\d.]+)/g)]
     .map(match => Number(match[1])).filter(time => time > 0 && time < clip.duration).slice(0, 200);
   clip.darkIntervals = [...log.matchAll(/black_start:([\d.]+) black_end:([\d.]+)/g)]
@@ -415,13 +528,20 @@ async function importMusic(dir, answers) {
     throw new Error('Enter a YouTube video link to import its audio.');
   }
   const tracks = { subtle: 0.12, balanced: 0.24, prominent: 0.4 };
-  note('Importing the YouTube audio for the music track.');
+  stage('Importing music', 'Downloading and converting the selected YouTube audio.');
   try {
     await run('yt-dlp', [
-      '--ignore-config', '--no-playlist', '--no-progress', '--no-overwrites',
+      '--ignore-config', '--no-playlist', '--newline', '--progress', '--no-overwrites',
+      '--progress-template', 'download:editor-progress:%(progress._percent_str)s',
       '-x', '--audio-format', 'm4a', '-o', 'music.%(ext)s',
       `https://www.youtube.com/watch?v=${id}`,
-    ], { cwd: dir });
+    ], {
+      cwd: dir,
+      onLine: line => {
+        const match = /^editor-progress:\s*([\d.]+)%/.exec(line.trim());
+        if (match) updateProgress({ current: Math.min(100, Number(match[1])), total: 100, unit: 'percent' });
+      },
+    });
   } catch (error) {
     if (error.code === 'ENOENT') throw new Error('Install yt-dlp and put it on PATH to import YouTube audio.');
     throw error;
@@ -438,14 +558,22 @@ async function start(answers) {
   await mkdir(work, { recursive: true });
   const dir = await mkdtemp(join(work, 'run-'));
   const timeline = join(dir, 'sources.timeline.json');
-  note('Reading the footage folder.');
-  await runEditor('init', resolve(answers.folder), timeline);
+  stage('Importing footage', 'Scanning the footage folder for usable video streams.');
+  await runEditorWithProgress(['init', resolve(answers.folder), timeline], line => {
+    const { name, current, total } = JSON.parse(line);
+    const detail = `Checking ${name}`;
+    updateProgress({ detail, current, total, unit: 'files' });
+    note(detail);
+  });
   const { clips: catalog } = JSON.parse(await readFile(timeline, 'utf8'));
   state.sources = [];
   state.music = null;
-  for (const clip of catalog) {
-    await analyze(dir, clip);
+  stage('Analyzing shots', `Checking for shot boundaries and dark intervals in ${catalog.length} clips.`, 0, catalog.length);
+  for (const [index, clip] of catalog.entries()) {
     const name = clip.source.split(/[\\/]/).pop();
+    updateProgress({ detail: `Scanning ${name}`, current: index, unit: 'clips', clipTime: null, clipDuration: null });
+    await analyze(dir, clip);
+    updateProgress({ current: index + 1 });
     state.sources.push({ id: clip.id, name, duration: clip.duration, shots: clip.shotBoundaries.length + 1 });
     note(`Analyzed ${name}: ${clip.shotBoundaries.length + 1} shots, ${clip.darkIntervals.length} dark intervals.`);
   }
@@ -453,11 +581,12 @@ async function start(answers) {
   if (music) state.music = { name: 'YouTube music', volume: music.volume };
   const sheets = [];
   if (!process.env.EDITOR_AGENT_SCRIPT) {
-    note(`Sampling frames from ${Math.min(12, catalog.length)} source clips for Codex.`);
+    stage('Building contact sheets', 'Sampling four frames from each selected source.', 0, Math.min(12, catalog.length));
     const scale = 'scale=224:126:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=224:126:(ow-iw)/2:(oh-ih)/2,setsar=1';
     for (const [index, clip] of catalog.slice(0, 12).entries()) {
       const name = `source-${index + 1}.jpg`;
       const source = resolve(dir, clip.source);
+      updateProgress({ detail: `Sampling ${clip.source.split(/[\\/]/).pop()}`, current: index, unit: 'sheets' });
       const inputs = [0.1, 0.35, 0.6, 0.85].flatMap(fraction =>
         ['-ss', String(Math.min(clip.duration * fraction, clip.duration - 1 / 30)), '-i', source]);
       const filters = [0, 1, 2, 3].map(i => `[${i}:${clip.video}]${scale}[s${i}]`);
@@ -467,6 +596,7 @@ async function start(answers) {
         '-frames:v', '1', '-update', '1', name,
       ], { cwd: dir });
       sheets.push(name);
+      updateProgress({ current: index + 1 });
     }
   }
   project = { dir, catalog, sheets, music, answers, timeline: null, history: [] };
@@ -516,6 +646,19 @@ const server = createServer(async (req, res) => {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(page);
     } else if (req.method === 'GET' && req.url === '/state') {
       json(res, 200, state);
+    } else if (req.method === 'GET' && req.url === '/settings') {
+      json(res, 200, publicSettings());
+    } else if (req.method === 'POST' && req.url === '/settings') {
+      if (req.headers['x-editor-request'] !== '1') return json(res, 403, { error: 'Use the local editor page.' });
+      const data = await body(req);
+      if (busy) return json(res, 409, { error: 'Wait for the current edit to finish before changing the model.' });
+      if (saving) return json(res, 409, { error: 'The previous settings change is still saving.' });
+      saving = true;
+      try {
+        applySettings(data);
+        saved = await saveSettings();
+        json(res, 200, publicSettings());
+      } finally { saving = false; }
     } else if (req.method === 'GET' && req.url.startsWith('/media/') && media.has(req.url.slice(7))) {
       await videoResponse(req, res, media.get(req.url.slice(7)));
     } else if (req.method === 'POST' && req.url === '/source') {
@@ -543,11 +686,14 @@ const server = createServer(async (req, res) => {
       busy = true;
       state.phase = 'editing';
       state.error = null;
+      state.jobStarted = Date.now();
+      stage('Starting', 'Preparing the requested edit.');
       json(res, 202, { accepted: true });
       const job = initial ? start(data) : exporting ? (async () => {
         note('Exporting 1080p MP4.');
-        state.export = await render(project, project.timeline, `export-${randomUUID()}`, { preview: false });
+        state.export = await render(project, project.timeline, `export-${randomUUID()}`, { preview: false, title: 'Exporting MP4' });
         state.phase = 'review';
+        state.progress = null;
         note('Export ready to download.');
       })() : operation ? (async () => {
         await publishCut(project, operation.next, operation.summary, false, operation.music);
@@ -561,6 +707,7 @@ const server = createServer(async (req, res) => {
         state.error = error.message;
         state.staged = null;
         state.transition = null;
+        state.progress = null;
         note('The edit failed. You can retry it.');
       }).finally(() => { busy = false; });
     } else {
