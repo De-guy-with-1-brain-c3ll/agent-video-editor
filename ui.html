@@ -30,6 +30,18 @@
   ol { padding-left: 22px; overflow-wrap: anywhere; }
   li { margin-bottom: 8px; }
   #activity { max-height: 220px; overflow: auto; padding-left: 20px; }
+  .agent-panel { display: flex; flex-direction: column; min-height: 0; }
+  #chat-log { flex: 1 1 300px; min-height: 150px; max-height: 53vh; overflow: auto; padding-right: 4px; }
+  .message { background: #272a32; padding: 8px 10px; margin: 8px 0; border-radius: 6px; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .message.user { background: #243e35; margin-left: 16px; }
+  .message img, .message audio { width: 100%; display: block; margin-top: 6px; }
+  .message img { cursor: zoom-in; }
+  #sheet-view { background: var(--panel); border: 1px solid var(--line); border-radius: 7px; max-width: 94vw; max-height: 94vh; }
+  #sheet-view img { display: block; max-width: 86vw; max-height: 76vh; margin: 10px 0; }
+  .working #timeline button { box-shadow: inset 0 0 0 1px #84b5dd; }
+  .working #timeline { background: #262e3c; }
+  #timeline-heading { display: flex; align-items: baseline; gap: 12px; }
+  #timeline-heading small { color: var(--accent); }
   #sources { display: grid; gap: 6px; max-height: 420px; overflow: auto; }
   #sources button { width: 100%; text-align: left; overflow-wrap: anywhere; }
   #sources small { display: block; font-weight: 400; }
@@ -59,7 +71,6 @@
   #setup textarea { min-height: 55px; }
   .submit { margin-top: 14px; }
   #setup-error { color: #ffb5a8; overflow-wrap: anywhere; }
-  #summary { overflow-wrap: anywhere; }
   [hidden] { display: none !important; }
   @media (max-width: 850px) { main { grid-template-columns: 1fr; grid-template-rows: auto; } #sequence { grid-column: auto; } }
 </style>
@@ -81,21 +92,19 @@
         <output id="timecode">0:00.00</output>
       </div>
   </section>
-  <aside>
-    <h2>Agent activity</h2>
+  <aside class="agent-panel">
+    <h2>Editor chat</h2>
     <p id="error" role="alert" hidden></p>
-    <p id="empty" class="muted">Editing activity will appear here.</p>
-    <ol id="activity" aria-live="polite"></ol>
-    <p id="summary"></p>
-    <form id="feedback" hidden>
-      <label for="notes">Cut feedback</label>
-      <textarea id="notes" name="notes" placeholder="Cut the pause here, but keep the reaction." required></textarea>
-      <small>Feedback includes the timeline playhead.</small>
-      <div class="submit"><button type="submit">Apply feedback</button></div>
+    <div id="chat-log" role="log" aria-label="Editor conversation"></div>
+    <details><summary>Agent activity</summary><ol id="activity"></ol></details>
+    <form id="chat-form">
+      <label for="chat-input">Message the editor</label>
+      <textarea id="chat-input" name="message" placeholder="Trim the pause here, or inspect the next three shots." required disabled></textarea>
+      <div class="submit"><button type="submit" disabled>Send</button></div>
     </form>
   </aside>
   <section id="sequence">
-    <h2>Timeline</h2>
+    <div id="timeline-heading"><h2>Timeline</h2><small id="timeline-status" hidden>AI is applying edits</small></div>
     <input id="scrub" type="range" min="0" max="1" value="0" step=".01" aria-label="Timeline playhead" disabled>
     <div class="lane"><span>Video</span><div class="segments" id="timeline"></div></div>
     <div class="lane"><span>Clip audio</span><div class="segments" id="audio-track"></div></div>
@@ -116,7 +125,8 @@
     <h1>Plan your edit</h1>
     <p id="setup-error" role="alert" hidden></p>
     <label for="folder">Footage folder</label>
-    <input id="folder" name="folder" placeholder="C:\Videos\My footage" required>
+    <div class="toolbar"><input id="folder" name="folder" placeholder="C:\Videos\My footage" required>
+      <button id="browse-folder" type="button" class="secondary" hidden>Browse</button></div>
     <fieldset><legend>What are you making?</legend><div class="choices">
       <label><input type="radio" name="goal" value="Highlights" checked> Highlights</label>
       <label><input type="radio" name="goal" value="Vlog or story"> Vlog or story</label>
@@ -144,10 +154,11 @@
     <div class="submit"><button type="submit">Analyze footage and create rough cut</button></div>
   </form>
 </div>
+<dialog id="sheet-view"><img alt="Contact sheet"><form method="dialog"><button>Close</button></form></dialog>
 <script type="module">
   const byId = id => document.getElementById(id);
   const setup = byId('setup');
-  const feedback = byId('feedback');
+  const chatForm = byId('chat-form');
   const player = byId('player');
   const scrub = byId('scrub');
   let snapshot = {};
@@ -155,9 +166,9 @@
   let mode = 'full';
   let timelineTime = 0;
   let presentation = 0;
-  let pendingNotes = null;
   let requestError = '';
   let selected = null;
+  let lastTransition;
 
   function formatTime(seconds) {
     const hundredths = Math.floor(seconds * 100);
@@ -187,6 +198,7 @@
   }
 
   function selectSegment(clip, index) {
+    if (snapshot.staged || !snapshot.preview) return;
     selected = { ...clip, index };
     byId('segment-tools').hidden = false;
     byId('trim-in').value = clip.start;
@@ -195,6 +207,61 @@
       button.setAttribute('aria-current', String(index === position));
     });
     seekTimeline(clip.offset);
+  }
+
+  function renderTracks(clips, animate) {
+    let cursor = 0;
+    const occurrences = new Map();
+    const segments = clips.map(clip => {
+      const count = occurrences.get(clip.id) ?? 0;
+      occurrences.set(clip.id, count + 1);
+      const section = { ...clip, key: clip.id + ':' + count, offset: cursor, length: clip.out - clip.start };
+      cursor += section.length;
+      return section;
+    });
+    scrub.max = cursor || 1;
+    scrub.value = timelineTime;
+    for (const track of [byId('timeline'), byId('audio-track')]) {
+      const before = new Map([...track.children].map(button => [button.dataset.key, {
+        rect: button.getBoundingClientRect(), text: button.textContent, length: Number(button.dataset.length),
+      }]));
+      track.replaceChildren(...segments.map((clip, index) => {
+        const button = document.createElement('button');
+        button.dataset.key = clip.key;
+        button.dataset.length = clip.length;
+        button.textContent = clip.source;
+        button.title = clip.source + ' · source ' + formatTime(clip.start) + '–' + formatTime(clip.out);
+        button.style.flex = clip.length + ' 0 0px';
+        button.addEventListener('click', () => selectSegment(clip, index));
+        return button;
+      }));
+      if (!animate || matchMedia('(prefers-reduced-motion: reduce)').matches) continue;
+      for (const [index, button] of [...track.children].entries()) {
+        const prior = before.get(button.dataset.key);
+        const old = prior?.rect;
+        const box = button.getBoundingClientRect();
+        const ratio = old && Math.abs(old.width - box.width) > 1
+          ? old.width / box.width : (prior?.length ?? Number(button.dataset.length)) / Number(button.dataset.length);
+        const from = old ? {
+          transform: 'translateX(' + (old.left - box.left) + 'px) scaleX(' + Math.min(2.5, ratio) + ')',
+          opacity: 0.65,
+        } : { transform: 'translateY(-13px) scaleX(.91)', opacity: 0 };
+        button.style.transformOrigin = 'left';
+        button.animate([from, { transform: 'none', opacity: 1 }], {
+          duration: 570, delay: Math.min(300, index * 45), easing: 'cubic-bezier(.2,.75,.25,1)',
+        });
+      }
+      const remaining = new Set(segments.map(clip => clip.key));
+      for (const [key, old] of before) {
+        if (remaining.has(key)) continue;
+        const ghost = document.createElement('span');
+        ghost.textContent = old.text;
+        ghost.style.cssText = 'position:fixed;pointer-events:none;z-index:1;overflow:hidden;border-radius:4px;padding:3px 6px;background:#643843;color:#fff;';
+        Object.assign(ghost.style, { left: old.rect.left + 'px', top: old.rect.top + 'px', width: old.rect.width + 'px' });
+        document.body.append(ghost);
+        ghost.animate([{ opacity: 0.9 }, { opacity: 0, transform: 'translateY(13px)' }], 350).finished.then(() => ghost.remove());
+      }
+    }
   }
 
   async function request(route, data) {
@@ -223,12 +290,13 @@
   function render(next) {
     snapshot = next;
     const editing = next.phase === 'editing';
-    byId('status').textContent = editing ? 'Editing in progress' : next.preview ? 'Ready for review' : 'Ready';
-    byId('setup-layer').hidden = Boolean(next.preview) || editing;
-    feedback.hidden = !next.preview;
+    byId('status').textContent = editing ? next.events.at(-1) || 'Working…' : next.preview ? 'Ready for review' : 'Ready';
+    byId('setup-layer').hidden = Boolean(next.ready) || editing;
+    byId('chat-input').disabled = !next.ready;
     byId('transport').hidden = !next.preview && mode !== 'source';
     byId('show-full').disabled = !next.preview;
-    for (const form of [setup, feedback]) form.querySelector('button').disabled = editing;
+    setup.querySelector('button[type=submit]').disabled = editing;
+    chatForm.querySelector('button').disabled = editing || !next.ready;
     byId('export').disabled = editing || !next.preview;
     byId('segment-tools').querySelectorAll('button').forEach(button => {
       button.disabled = editing;
@@ -239,7 +307,6 @@
       byId(id).hidden = !(next.error || requestError);
       byId(id).textContent = requestError || next.error || '';
     }
-    byId('summary').textContent = next.summary || '';
     byId('show-change').hidden = !next.changed;
     if (next.preview && next.preview !== shownPreview) {
       presentation++;
@@ -249,9 +316,40 @@
     } else if (mode === 'change' && !next.changed) {
       showVideo('full', { seek: timelineTime });
     }
-    if (!editing && pendingNotes !== null) {
-      if (!next.error && byId('notes').value === pendingNotes) feedback.reset();
-      pendingNotes = null;
+    const conversation = byId('chat-log');
+    const messages = next.chat || [];
+    for (const message of messages.slice(conversation.children.length)) {
+      const bubble = document.createElement('article');
+      bubble.className = 'message ' + message.role;
+      const label = document.createElement('strong');
+      label.textContent = message.role === 'user' ? 'You' : message.role === 'tool' ? 'Inspection' : 'Editor';
+      const text = document.createElement('div');
+      text.textContent = message.text;
+      bubble.append(label, text);
+      if (message.asset?.type === 'image') {
+        const image = document.createElement('img');
+        image.src = message.asset.url;
+        image.alt = message.text;
+        image.tabIndex = 0;
+        const openSheet = () => {
+          const dialog = byId('sheet-view');
+          dialog.querySelector('img').src = message.asset.url;
+          dialog.showModal();
+        };
+        image.addEventListener('click', openSheet);
+        image.addEventListener('keydown', event => {
+          if (event.key === 'Enter') openSheet();
+        });
+        bubble.append(image);
+      } else if (message.asset?.type === 'audio') {
+        const audio = document.createElement('audio');
+        audio.controls = true;
+        audio.preload = 'metadata';
+        audio.src = message.asset.url;
+        bubble.append(audio);
+      }
+      conversation.append(bubble);
+      conversation.scrollTop = conversation.scrollHeight;
     }
     const events = JSON.stringify(next.events);
     const log = byId('activity');
@@ -264,7 +362,6 @@
       }));
       log.scrollTop = log.scrollHeight;
     }
-    byId('empty').hidden = Boolean(next.events.length);
     const bin = byId('sources');
     const sources = JSON.stringify(next.sources || []);
     byId('source-empty').hidden = Boolean(next.sources?.length);
@@ -283,30 +380,20 @@
     }
     byId('music-track').hidden = !next.music;
     byId('music-clip').textContent = next.music?.name || '';
+    byId('sequence').classList.toggle('working', Boolean(next.staged));
+    byId('timeline-status').hidden = !next.staged;
+    scrub.disabled = !next.preview || Boolean(next.staged);
+    const transition = next.staged || next.transition;
+    const animate = Boolean(transition && transition.id !== lastTransition);
     const timeline = byId('timeline');
-    if (timeline.dataset.preview !== next.preview && next.preview) {
-      timeline.dataset.preview = next.preview;
+    const clips = next.staged?.clips || next.clips || [];
+    const signature = JSON.stringify(clips);
+    if (timeline.dataset.clips !== signature || animate) {
+      timeline.dataset.clips = signature;
       selected = null;
       byId('segment-tools').hidden = true;
-      let cursor = 0;
-      const segments = next.clips.map(clip => {
-        const section = { ...clip, offset: cursor, length: clip.out - clip.start };
-        cursor += section.length;
-        return section;
-      });
-      scrub.disabled = false;
-      scrub.max = cursor;
-      scrub.value = timelineTime;
-      for (const track of [timeline, byId('audio-track')]) {
-        track.replaceChildren(...segments.map((clip, index) => {
-          const button = document.createElement('button');
-          button.textContent = clip.source;
-          button.title = clip.source + ' · source ' + formatTime(clip.start) + '–' + formatTime(clip.out);
-          button.style.flex = clip.length + ' 0 0px';
-          button.addEventListener('click', () => selectSegment(clip, index));
-          return button;
-        }));
-      }
+      renderTracks(clips, animate);
+      if (animate) lastTransition = transition.id;
     }
   }
 
@@ -323,12 +410,12 @@
     event.preventDefault();
     const form = event.currentTarget;
     const data = { ...Object.fromEntries(new FormData(form)), ...extra };
-    const button = form.querySelector('button');
+    const button = form.querySelector('button[type=submit]');
     button.disabled = true;
     requestError = '';
     try {
       await request(route, data);
-      if (route === '/feedback') pendingNotes = data.notes;
+      if (route === '/chat' && byId('chat-input').value === data.message) chatForm.reset();
       await refresh();
     } catch (error) {
       requestError = error.message;
@@ -338,15 +425,29 @@
   }
 
   setup.addEventListener('submit', event => submit(event, '/start'));
+  if (window.desktop) {
+    const browse = byId('browse-folder');
+    browse.hidden = false;
+    browse.addEventListener('click', async () => {
+      const folder = await window.desktop.selectFootage();
+      if (folder) byId('folder').value = folder;
+    });
+  }
   setup.addEventListener('change', event => {
     if (event.target.name !== 'target') return;
     const custom = event.target.value === 'Custom';
     byId('custom-length').hidden = !custom;
     byId('duration').required = custom;
   });
-  feedback.addEventListener('submit', event => submit(event, '/feedback', {
+  chatForm.addEventListener('submit', event => submit(event, '/chat', {
     playhead: timelineTime,
   }));
+  byId('chat-input').addEventListener('keydown', event => {
+    if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+      event.preventDefault();
+      if (!chatForm.querySelector('button').disabled) chatForm.requestSubmit();
+    }
+  });
   byId('export').addEventListener('click', async () => {
     requestError = '';
     try { await request('/export', {}); await refresh(); }
@@ -378,8 +479,8 @@
   await refresh();
   async function poll() {
     await refresh();
-    setTimeout(poll, 800);
+    setTimeout(poll, 300);
   }
-  setTimeout(poll, 800);
+  setTimeout(poll, 300);
 </script>
 </html>

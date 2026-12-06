@@ -4,16 +4,18 @@ A local video editing CLI for Codex, Claude Code, OpenCode, and other agents tha
 
 ## Graphical editor
 
-Run `npm start` and open [the local editor](http://127.0.0.1:4173). The app does not open your browser automatically. Use an authenticated Codex CLI on PATH for AI edits.
+With Node.js 22.12+ installed, run `npm ci` and then `npm start` to launch the Electron desktop editor. Use an authenticated Codex CLI on PATH for AI edits. For the browser development version, run `npm run web` and open [the local editor](http://127.0.0.1:4173).
 
 1. Add your footage folder, then choose an edit type, pacing, and target length. Add optional notes and a YouTube music link.
 2. The editor scans for shot changes and dark sections. Codex uses those findings and sampled frames to decide what to cut. Inspect the source clips in the media bin or follow the activity panel.
-3. Scrub the timeline and select a segment to trim, split, move, or remove it. To have Codex revise the cut, pause near the moment you want changed and submit feedback. The next revision opens on the edited section.
+3. Use the side chat to ask for edits or inspection. The agent can ask a clarifying question before changing the timeline. Timeline clips animate as the agent applies edits. Scrub the timeline or select a clip to trim, split, move, or remove it yourself.
 4. Choose **Export MP4** and download the 1080p result.
 
 Install yt-dlp on PATH to import a YouTube audio track you have permission to use. The track loops under the clip audio at your chosen level and is included in previews and exports.
 
-The UI sends the questionnaire, timestamps, and sampled frames from up to 12 source clips to the configured Codex model. The editor does not transcribe audio yet. Source footage stays in place, and timelines and previews are written to `.editor-runs/`. The live review session is held in memory. Restart the server to start a new project.
+The UI sends the questionnaire, chat, timestamps, and sampled frames from up to 12 source clips to the configured Codex model. The agent can request additional frames from one or more sources or the current timeline. The editor combines these into a contact sheet and posts it in the chat. It can also extract a playable WAV range and detect silence. Automatic transcription is unavailable.
+
+Source footage stays in place. The desktop app writes timelines and previews under its application data folder. The browser development server uses `.editor-runs/`. The live review session is held in memory. Restart to start a new project.
 
 For a custom agent adapter, set `EDITOR_AGENT_SCRIPT` to the path of a Node script. It receives the editor prompt on standard input and returns a JSON object with a `summary` string and a `clips` array. Each clip specifies a source `id`, `in`, and `out`. The built-in sampled frame attachments are specific to the Codex integration.
 
@@ -28,6 +30,8 @@ node editor.mjs trim ./rough.timeline.json CLIP_ID 2.5 8
 node editor.mjs move ./rough.timeline.json CLIP_ID 1
 node editor.mjs render ./rough.timeline.json ./preview.mp4 preview
 node editor.mjs render ./rough.timeline.json ./final.mp4
+node editor.mjs audio ./final.mp4 12 20 ./dialogue.wav
+node editor.mjs stills ./contact.jpg ./final.mp4 2.5 ./final.mp4 8 ./footage/clip.mov 4
 ```
 
 Use the clip ID from `list`. Trim points are seconds from the start of the source clip. The out point is exclusive. Move positions start at 1. Initialization imports supported videos directly inside the folder in natural filename order.

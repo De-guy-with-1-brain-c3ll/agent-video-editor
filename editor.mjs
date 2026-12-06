@@ -10,6 +10,8 @@ const usage = `agent-video-editor
   trim <project> <clip-id> <source-in> <source-out>
   move <project> <clip-id> <position>
   render <project> <output.mp4> [preview]
+  audio <input> <start> <end> <output.wav>
+  stills <output.jpg> <input> <time> [<input> <time> ...]
 `;
 
 function run(command, args, capture = true) {
@@ -130,9 +132,46 @@ function render(path, clips, output, preview, music) {
   }
 }
 
+function extractAudio([input, from, to, output]) {
+  const start = Number(from);
+  const end = Number(to);
+  if (!from.trim() || !to.trim() || !Number.isFinite(start) || !Number.isFinite(end) ||
+      start < 0 || end <= start || !/\.wav$/i.test(output)) throw new Error(usage);
+  run('ffmpeg', [
+    '-v', 'error', '-nostdin', '-n', '-ss', String(start), '-i', resolve(input),
+    '-t', String(end - start), '-map', '0:a:0', '-vn', '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', resolve(output),
+  ], false);
+}
+
+function extractStills([output, ...pairs]) {
+  if (!/\.jpg$/i.test(output) || pairs.length < 2 || pairs.length > 18 || pairs.length % 2 !== 0) {
+    throw new Error(usage);
+  }
+  const inputs = [];
+  const filters = [];
+  const tiles = [];
+  for (let index = 0; index < pairs.length / 2; index++) {
+    const [input, time] = pairs.slice(index * 2, index * 2 + 2);
+    if (!time.trim() || !Number.isFinite(Number(time)) || Number(time) < 0) throw new Error(usage);
+    inputs.push('-ss', String(Number(time)), '-i', resolve(input));
+    filters.push(`[${index}:v:0]scale=320:180:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=320:180:(ow-iw)/2:(oh-ih)/2,setsar=1[s${index}]`);
+    tiles.push(`${index % 3 * 320}_${Math.floor(index / 3) * 180}`);
+  }
+  if (tiles.length > 1) {
+    const labels = tiles.map((_, index) => `[s${index}]`).join('');
+    filters.push(`${labels}xstack=inputs=${tiles.length}:layout=${tiles.join('|')}:fill=black:shortest=1[sheet]`);
+  }
+  run('ffmpeg', [
+    '-v', 'error', '-nostdin', '-n', ...inputs, '-filter_complex', filters.join(';'),
+    '-map', tiles.length > 1 ? '[sheet]' : '[s0]', '-frames:v', '1', '-update', '1', resolve(output),
+  ], false);
+}
+
 function main([command, ...args]) {
   const arities = { init: [2], list: [1], trim: [4], move: [3], render: [2, 3] };
   if (!command || command === '--help') return console.log(usage);
+  if (command === 'audio' && args.length === 4) return extractAudio(args);
+  if (command === 'stills') return extractStills(args);
   if (!Object.hasOwn(arities, command) || !arities[command].includes(args.length)) throw new Error(usage);
   if (command === 'init') return initialize(args[0], resolve(args[1]));
 

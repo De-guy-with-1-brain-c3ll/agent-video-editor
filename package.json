@@ -3,6 +3,16 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "bin": { "agent-video-editor": "./editor.mjs" },
-  "scripts": { "editor": "node editor.mjs", "start": "node server.mjs" }
+  "main": "desktop.mjs",
+  "bin": {
+    "agent-video-editor": "./editor.mjs"
+  },
+  "scripts": {
+    "editor": "node editor.mjs",
+    "start": "electron .",
+    "web": "node server.mjs"
+  },
+  "devDependencies": {
+    "electron": "45.6.1"
+  }
 }
